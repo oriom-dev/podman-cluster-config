@@ -71,6 +71,10 @@ OMNI-PROBE-PC-20261020\n
 
 ## DNS and next test
 
+> Superseded: the probe now also listens on IPv6, and `omni-probe.oriom.dev` is a
+> CNAME to `oriom.dev` (A and AAAA). The "no AAAA" advice below applied to the
+> original IPv4-only listener. See README.md.
+
 Create an **A record** for a dedicated test hostname pointing to:
 
 ```text

@@ -7,18 +7,27 @@ online in the production management system.
 
 ## Exposure and limits
 
-- Host: `kagoya-vps`, public IPv4 `133.18.180.180`.
-- Port: **9682/TCP**, directly published by rootful Podman. No HTTP path or TLS.
-- DNS: point a dedicated test hostname's **A record** at `133.18.180.180`.
-  Use DNS-only mode, without a CDN/HTTP proxy. Do not add an AAAA record for this
-  IPv4-only listener. The receiver does not require a particular hostname.
+- Host: `kagoya-vps`, public IPv4 `133.18.180.180` and IPv6
+  `2406:8c00:0:3462:133:18:180:180`.
+- Port: **9682/TCP** on both IPv4 and IPv6. No HTTP path or TLS.
+- Listeners: a systemd socket unit (`podman-omni-tcp-probe.socket`) binds
+  `0.0.0.0:9682` and `[::]:9682` (v6-only) and passes them to the container by
+  socket activation. Podman publishes no port and the container runs with
+  `--network=none`. This avoids enabling IPv6 on the Podman network, which would
+  make netavark turn on host-wide IPv6 forwarding and stop the host accepting
+  router advertisements.
+- DNS: `omni-probe.oriom.dev` is a CNAME to `oriom.dev`, which has both A and
+  AAAA records. Use DNS-only mode, without a CDN/HTTP proxy. The receiver does
+  not require a particular hostname.
 - This is a deliberate, temporary exception to the normal loopback/Caddy policy.
   Cellular source addresses are unknown, so this port accepts public connections.
 - Maximum 8 active connections; 64 KiB captured per connection; 30 seconds idle;
   120 seconds total lifetime. The container is read-only, unprivileged, has no
   capabilities, and is limited to 64 MiB, 32 processes, and 0.25 CPU.
 - JSON logs include UTC time, connection ID, peer address, exact received bytes in
-  hex, and disconnect reason. Container output goes to journald; no capture file
+  hex, and disconnect reason. `peer` is `[address, port]` for both families, e.g.
+  `["198.51.100.7", 52942]` or `["2001:db8::7", 52942]`; IPv4 clients are never
+  logged as `::ffff:`-mapped addresses. Container output goes to journald; no capture file
   or additional persistent volume is created. Log retention follows host journal
   settings; per-service journal rate limiting may drop events during abuse.
 - Public scanners can connect. Correlate timestamps, device IMEI/payload, and the
@@ -32,16 +41,28 @@ Use the existing checkout on the VPS. First review its worktree, pull with
 ```sh
 sudo nixos-rebuild build --flake .#kagoya-vps
 sudo nixos-rebuild switch --flake .#kagoya-vps
-sudo systemctl status podman-omni-tcp-probe.service --no-pager
+# switch starts the socket; start the container now instead of on first connect.
+sudo systemctl start podman-omni-tcp-probe.service
+sudo systemctl status podman-omni-tcp-probe.socket podman-omni-tcp-probe.service --no-pager
+ss -Htln 'sport = :9682'          # expect 0.0.0.0:9682 and [::]:9682
 sudo journalctl -u podman-omni-tcp-probe.service --since '10 minutes ago' --no-pager
 ```
 
-Before changing the bicycle, connect from another machine and send a distinctive
-non-device marker. Confirm its hex payload appears with the expected UTC time.
+The `listen` event should show `"socket_activated": true` and both addresses.
+
+Before changing the bicycle, connect from another machine over **both** IPv4 and
+IPv6 and send a distinctive non-device marker each time. Confirm each hex payload
+appears with the expected UTC time and the client's own address in `peer`.
 Opening this port in a browser is not an HTTP health check. Use a TCP client.
 
+```sh
+printf 'OMNI-PROBE-V4\n' | nc -4 -N -w 5 omni-probe.oriom.dev 9682
+printf 'OMNI-PROBE-V6\n' | nc -6 -N -w 5 omni-probe.oriom.dev 9682
+```
+
 ```powershell
-Test-NetConnection TEST_HOSTNAME -Port 9682
+Test-NetConnection 133.18.180.180 -Port 9682
+Test-NetConnection 2406:8c00:0:3462:133:18:180:180 -Port 9682
 ```
 
 After DNS and the receiver are verified, save the bicycle settings, change only
@@ -61,10 +82,11 @@ No device response protocol is implemented, so disconnect/retry is expected.
 
 ## Stop and remove after the investigation
 
-Immediate stop (also remove the container's published listener):
+Immediate stop. Stop the socket too: while it listens, a new connection starts the
+service again.
 
 ```sh
-sudo systemctl stop podman-omni-tcp-probe.service
+sudo systemctl stop podman-omni-tcp-probe.socket podman-omni-tcp-probe.service
 ```
 
 To remove the service and firewall exception persistently, delete
@@ -82,4 +104,12 @@ python -m unittest discover -s containers/omni-tcp-probe -v
 ```
 
 Tests exercise real local TCP connections: exact byte capture without a reply,
-byte limits, idle and lifetime limits, and rejection of excess connections.
+byte limits, idle and lifetime limits, rejection of excess connections, peer
+address format, and inherited IPv4/IPv6 listeners as passed by systemd.
+
+The NixOS VM test runs the module itself (systemd socket, Podman, firewall) and
+connects from a second VM over IPv4 and IPv6 (needs KVM):
+
+```sh
+nix build .#checks.x86_64-linux.omni-tcp-probe -L
+```

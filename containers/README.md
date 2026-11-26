@@ -32,8 +32,9 @@ not depend on registries or npm being reachable.
 
 ## Exceptions
 
-Temporary: `omni-tcp-probe` exposes 9682/TCP publicly as a receive-only probe for
-checking external connectivity. It is not a web service. See its README for capture
+Temporary: `omni-tcp-probe` exposes 9682/TCP publicly (IPv4 and IPv6) as a
+receive-only probe for checking external connectivity. It is not a web service. Its
+listeners are a systemd socket handed to the container, not a published Podman port. See its README for capture
 limits and removal instructions.
 
 External implementations are also exposed through a local `containers/<name>/default.nix`

@@ -120,6 +120,11 @@
               pkgs = nixpkgs.legacyPackages.${hostSystem};
               inherit (nixpkgs) lib;
             };
+            # IPv4 and IPv6 clients reach the Omni probe (QEMU VMs; needs KVM).
+            omni-tcp-probe = import ./tests/omni-tcp-probe.nix {
+              pkgs = nixpkgs.legacyPackages.${hostSystem};
+              inherit (nixpkgs) lib;
+            };
           };
       };
     };
