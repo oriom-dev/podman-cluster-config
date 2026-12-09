@@ -102,6 +102,20 @@
           nixosConfigurations.home-desktop.config.system.build.hypervImage;
       };
 
+      # VM tests run by hand only. `nix flake check` does not evaluate
+      # legacyPackages, so these stay out of the check that every deploy runs
+      # (lib/vps/client.sh) and out of a plain `nix flake check`, which would
+      # otherwise boot them. See tests/net-isolation.md.
+      #   nix build .#vmTests.net-isolation -L
+      legacyPackages.${hostSystem}.vmTests = {
+        # Network isolation on k3s over the tailnet (3 QEMU VMs, about 4.5 GB of
+        # RAM; needs KVM; 15 minutes or more).
+        net-isolation = import ./tests/net-isolation.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+        };
+      };
+
       # `nix flake check` evaluates and builds every host system closure.
       checks = nixpkgs.lib.recursiveUpdate perSystem.checks or { } {
         ${hostSystem} = nixpkgs.lib.mapAttrs
