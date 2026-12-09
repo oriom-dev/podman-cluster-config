@@ -298,7 +298,7 @@ pkgs.testers.runNixOSTest {
         worker.wait_until_succeeds("kubectl get serviceaccount default", timeout=120)
         kubectl("apply -f ${rbac}")
         sa = "--as=system:serviceaccount:kube-system:annealing-scheduler"
-        for verb, res in [("list", "nodes"), ("list", "pods"), ("create", "pods/binding"), ("create", "events")]:
+        for verb, res in [("list", "nodes"), ("list", "pods"), ("create", "pods --subresource=binding"), ("create", "events")]:
             t.assertEqual(kubectl(f"auth can-i {verb} {res} {sa} --all-namespaces").strip(), "yes", f"{verb} {res}")
         for verb, res in [("delete", "pods"), ("create", "pods"), ("get", "secrets"), ("patch", "nodes")]:
             worker.fail(f"kubectl auth can-i {verb} {res} {sa} --all-namespaces")

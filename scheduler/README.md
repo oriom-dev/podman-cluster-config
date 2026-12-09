@@ -247,11 +247,39 @@ kubectl proxy &
 - 2 ノードのときは、x を 1 Pod 1 ビットにする書き方（各 Pod をちょうど 1 つに置く制約が消え、変数が半分になる）もできますが、ノードが増えたときの形をそろえるため、今は使っていません。研究室と比べたくなったら足します。
 - 研究室の CLI の結果ファイルの形式、重みの向き、置き場所は仮のものです。
 
-## 8. 次に k3s の VM テストのクラスタでやること
+## 8. k3s の VM テスト（`tests/annealing-scheduler.nix`）
 
-1. `deploy/rbac.yaml` を適用し、ノードに ingress のラベルを付ける。
-2. `kubectl proxy` 越しに `-once -dry-run -solver go-sa` を流し、ノードの allocatable、使用量、Pod の requests の読み取り（`BuildProblem`）が実際の k3s で合っているかを記録の `problem` で確かめる。
-3. `schedulerName` を付けた Pod を数個作り、dry-run を外して Binding ができること、Event が出ること、kubelet が Pod を起動することを確かめる。
-4. 入らない Pod（大きい requests）で Pending のまま残り、次の回にもう一度試されることを確かめる。
-5. Nix でイメージを作り、kube-system に Deployment として置く。neal の Python を入れるか、Go の SA だけにするかをここで決める。
-6. neal と go-sa を同じ Pod の組で回し、記録を研究室に渡す。研究室の CLI ができたら `-solver lab -lab-cmd ...` に替え、重みの向き（`-lab-weight-sign`）を最初の 1 回で確かめる（`KeepFiles` で残したインスタンスを使う）。
+`tests/net-isolation.nix`（ブランチ `net-isolation-vmtest`）と同じ 3 台（Headscale、worker＝k3s server・home-desktop 役、ingress＝k3s agent・VPS 役）を作り、ダミーのスケジューラの代わりに、このスケジューラを worker の systemd ユニットとして動かします。
+ブランチ `annealing-scheduler` には `net-isolation-vmtest` をマージして取り込んでいます。テストは別ファイルにしたので、`net-isolation.nix` は変えていません（クラスタを組む部分は写しています）。
+
+```sh
+# WSL の Ubuntu。ほかの VM テストと同時に動かさないよう flock で包む。
+# Nix 2.35 では TMPDIR は効かないので、VM のディスクは --option build-dir で RAM に置く。
+flock /tmp/vmtest.lock nix build --option build-dir /dev/shm/nixbuild -L 'path:.#checks.x86_64-linux.annealing-scheduler'
+```
+
+各 VM は 1 vCPU です。単位を 200m にすると、ingress の CPU の空きは 5 単位です。latency=high の 300m の Pod（2 単位）を 3 つ、700Mi の Pod を 2 つ、どのノードにも入らない 4Gi の Pod を 1 つ置きます。
+
+### 結果（2026-12-09、k3s 1.35.2+k3s1）
+
+| 確かめたこと | 結果 |
+|---|---|
+| RBAC | service account は nodes と pods の list、pods/binding と events の create ができる。pods の delete と create、secrets の get、nodes の patch はできない |
+| 既定のスケジューラは触らない | `schedulerName: annealing-scheduler` の 6 Pod は Pending のまま |
+| kubectl proxy での dry-run | 6 Pod を 1 回で解いて計画を立てる。Binding は作らない。記録の allocatable（ingress 1000m・1538023424 B、worker 1000m・2066505728 B）と使用量（worker の CoreDNS 100m・70Mi）が API の値と一致 |
+| 実際の Binding | service account のトークンで、起動から 1.9 秒で 5 Pod を Binding した。kubelet は 5 つとも起動した。`Scheduled` の Event が 5 つ出た。`huge` は Pending のままで、`FailedScheduling` の Event が出た |
+| メモリと CPU の制約 | ingress は CPU 700/1000m、メモリ 828/1466Mi。worker は CPU 500/1000m、メモリ 834/1970Mi。web は ingress に 2 つ、worker に 1 つ置かれた（CPU の制約）。700Mi の Pod は各ノードに 1 つずつ置かれた（メモリの制約） |
+| 30 秒ごとのループ | あとから作った 2 Pod は、作ってから 21.7 秒後の次の回で Binding された。記録の間隔は 30、29、30 秒 |
+| 記録 | 1 回目の QUBO は 24 変数（x 10、スラック 14）、2 次の項 113、ダイナミックレンジ 73.5。スラックが付いた制約は 4 本。A = B = 126.8。go-sa の最良エネルギーは 5.2841（100 試行、最良に達した割合 2%、サンプリング 97.9 ms）。生の解に違反はなく、後処理しても目的の値は変わらなかった。記録はテストの出力の `annealing-records/` に残る |
+| 資源 | スケジューラのユニットのメモリは 3 MiB |
+
+### わかったこと
+
+- VM は 1 vCPU なので、負荷の平準化の項で使う割合（requests / allocatable）が大きく出ます。そのため M が大きくなり、ペナルティ A = B は 126.8 になりました（本番の大きさを想定したベンチでは 20 前後）。
+- 置けない Pod（`huge`）が残っていると、30 秒ごとに 0 変数の記録と `FailedScheduling` の Event が出続けます。研究室に渡す記録からは、0 変数の回を除くほうがよさそうです。
+
+## 9. 次にやること
+
+1. Nix でイメージを作り、kube-system の Deployment として動かす（in-cluster の service account の経路を確かめる。今のテストではトークンをファイルで渡している）。neal の Python を入れるか、Go の SA だけにするかを決める。
+2. neal と go-sa を同じ Pod の組で回し、記録を研究室に渡す。研究室の CLI ができたら `-solver lab -lab-cmd ...` に替え、重みの向き（`-lab-weight-sign`）を最初の 1 回で確かめる（`KeepFiles` で残したインスタンスを使う）。
+3. 0 変数の回は記録しないようにする。置けない Pod に Event を出す間隔を空ける。
