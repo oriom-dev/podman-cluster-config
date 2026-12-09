@@ -8,7 +8,7 @@
 | `worker` | home-desktop | tailnet の `100.64.0.2`（`tag:worker`）。k3s の server。ダミーのスケジューラ（`dummy-scheduler.service`） |
 | `ingress` | kagoya-vps | tailnet の `100.64.0.1`（`tag:ingress`）。k3s の agent。Caddy の Pod（hostPort 80） |
 
-k3s の下の網は tailscale0 だけ（`--flannel-iface tailscale0`、flannel は vxlan）。インターネットにはつながらない。イメージは Nix で作ったものを airgap で読み込む（`test.local/net:local`、`test.local/caddy:local`）。
+k3s の下の網は tailscale0 だけ（`--flannel-iface tailscale0`、flannel は vxlan）。インターネットにはつながらない。イメージは Nix で作ったものを読み込む（`test.local/net:local` は pause も兼ねる、`test.local/caddy:local`、CoreDNS は nixpkgs の `coredns` を k3s が求める名前 `rancher/mirrored-coredns-coredns:1.14.1` で作ったもの）。k3s の airgap のイメージ一式は使わない（遅いホストで読み込みに 20 分以上かかったため）。k3s を上げると、CoreDNS の名前を合わせ直す必要がある。
 
 ## 普通に流す
 
@@ -22,6 +22,17 @@ Windows の WSL では、worktree の `.git` が Windows のパスを指して�
 
 ```sh
 nix build -L --no-link 'path:.#checks.x86_64-linux.net-isolation'
+```
+
+WSL のディスクが HDD にあると、VM が 9p で読む /nix/store と、VM のディスクへの書き込みが遅く、k3s の server が起動しきれずに落ち続ける（2026-12-09 に F: の HDD で起きた）。次の 2 つで、1 回 15 分ほどで通るようになった。
+
+```sh
+# 1. テストの閉包を先に読んでページキャッシュに載せる（同じ wsl の呼び出しの中で、続けてテストを流す）
+d=$(nix build --no-link --print-out-paths 'path:.#checks.x86_64-linux.net-isolation.driver')
+nix-store -qR "$d" | xargs -I{} find {} -type f -print0 | xargs -0 cat > /dev/null
+# 2. VM のディスク（qcow2）を RAM の上に置く
+mkdir -p /dev/shm/nixbuild
+TMPDIR=/dev/shm/nixbuild nix build -L --no-link 'path:.#checks.x86_64-linux.net-isolation'
 ```
 
 ## 対話的に使う（別のスケジューラを試すとき）
@@ -62,3 +73,14 @@ ingress.succeed("systemctl start k3s"); worker.wait_until_succeeds("kubectl get 
 ## 確かめていること
 
 テストの冒頭のコメントを見ること。(1) tailnet の上の k3s と MTU、(2) 既定拒否の NetworkPolicy と、宣言した辺だけの許可、(3) Caddy からの辺が公開になること、(4) server が止まっても入口が動き続けること、(5) ingress の k3s agent のメモリ、(6) 別のスケジューラ。
+
+## 結果（2026-12-09、nixpkgs 26.05.20260409、k3s 1.35.2+k3s1、Headscale 0.28.0、tailscale 1.96.5）
+
+| # | 結果 |
+|---|---|
+| (1) | k3s は tailnet の上で組めた（InternalIP は 100.64.0.1 と 100.64.0.2）。flannel は vxlan、公開 IP は tailnet の IP。tailscale0 の MTU は 1280、flannel.1 と Pod の eth0 は 1230。2 MB の転送が通る。ACL には worker から ingress への TCP を一つも入れていないが、server から agent の Pod への `kubectl exec` が通る（agent が開いたトンネルを使うため。egress-selector-mode が既定の agent）。ACL にないポート（9999、22）は worker から ingress へ届かない |
+| (2) | 既定拒否（ingress と egress）と、辺ごとの 2 つの NetworkPolicy だけで、宣言した辺だけが通る。同じノード、別のノード、どちらの向き（ingress→worker、worker→ingress）でも同じ。Service の名前でつながり、受け側には送り手の Pod の IP がそのまま見える。宣言していない組み合わせは `Connection refused`（kube-router が REJECT する）。名前はどの Pod からも引ける（隠すのは到達だけ） |
+| (3) | Caddy は ingress の Pod（hostPort 80）。辺のある web-a と api-b は 200、Caddyfile にあっても辺のない db-c と other-d は 502 |
+| (4) | server（k3s のプロセス）を止めても、入口の 3 つとも 200。worker の VM ごと止めると、Service の名前で上流を書いた入口は 502、固定の ClusterIP で書いた入口は 200。CoreDNS が worker にしかないため。ingress のコンテナは 5 つとも動き続け、NetworkPolicy も効いたまま |
+| (5) | ingress の k3s agent: RSS で k3s-agent 191 MiB、containerd 159 MiB、shim 70 MiB（Pod 5 つ）。VM の used は k3s を入れる前より約 205 MiB 増えた（245→449 MiB）。cgroup の k3s.service は 1019 MiB だが、大半はイメージの読み込みのページキャッシュ |
+| (6) | `schedulerName: dummy-scheduler` の Pod は、既定のスケジューラが置かず Pending のまま。ダミーを動かすと、Binding API で決めたとおり 2 つとも ingress に置かれた（Binding を直接作るので Scheduled のイベントは出ない） |

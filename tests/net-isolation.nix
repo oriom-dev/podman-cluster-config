@@ -68,7 +68,7 @@ let
       enable = true;
       package = k3s;
       inherit role tokenFile;
-      images = [ k3s.airgap-images w.image w.caddyImage ];
+      images = [ w.image w.caddyImage w.corednsImage ];
       nodeIP = ip;
       extraFlags = [
         "--pause-image ${w.imageRef}"
@@ -106,6 +106,7 @@ pkgs.testers.runNixOSTest {
 
   nodes = {
     headscale = {
+      virtualisation.memorySize = 512; # keep the host footprint small
       services.headscale = {
         enable = true;
         port = 8080;
@@ -187,7 +188,9 @@ pkgs.testers.runNixOSTest {
     headscale.wait_for_open_port(443)
 
     def enroll(m, ip, tag):
-        key = headscale.succeed(f"headscale preauthkeys create --tags {tag} --expiration 10m -o json | jq -r .key").strip()
+        # The CLI talks to the daemon's socket, which can lag the unit on a slow host.
+        key = headscale.wait_until_succeeds(
+            f"headscale preauthkeys create --tags {tag} --expiration 10m -o json | jq -er .key", timeout=300).strip()
         m.wait_for_unit("tailscaled")
         m.succeed(f"tailscale up --login-server=https://headscale --auth-key={key} "
                   f"--hostname={m.name} --accept-dns=false --netfilter-mode=off --timeout=60s")
@@ -244,7 +247,10 @@ pkgs.testers.runNixOSTest {
         )
         ips = kubectl("get nodes -o jsonpath='{.items[*].status.addresses[?(@.type==\"InternalIP\")].address}'").split()
         t.assertEqual(sorted(ips), sorted(["${ingressIP}", "${workerIP}"]))
-        backend = kubectl("get node ingress -o jsonpath='{.metadata.annotations.flannel\\.alpha\\.coreos\\.com/backend-type}'").strip()
+        # flannel writes its annotations a little after the node turns Ready.
+        backend = worker.wait_until_succeeds(
+            "kubectl get node ingress -o jsonpath='{.metadata.annotations.flannel\\.alpha\\.coreos\\.com/backend-type}' | grep .",
+            timeout=300).strip()
         public_ip = kubectl("get node ingress -o jsonpath='{.metadata.annotations.flannel\\.alpha\\.coreos\\.com/public-ip}'").strip()
         ts_mtu = ingress.succeed("cat /sys/class/net/tailscale0/mtu").strip()
         fl_mtu = ingress.wait_until_succeeds("cat /sys/class/net/flannel.1/mtu", timeout=120).strip()
@@ -272,6 +278,10 @@ pkgs.testers.runNixOSTest {
         mtu = kubectl(f"-n apps exec {pod('web-a')} -- cat /sys/class/net/eth0/mtu").strip()
         print(f"NETK3S-FLANNEL pod eth0 mtu={mtu}")
         t.assertEqual(mtu, "1230")
+        # Cluster DNS must answer in every Pod before anything is judged.
+        for app in ["web-a", "api-b", "db-c", "other-d"]:
+            for name in ["web-a", "api-b", "db-c", "other-d"]:
+                worker.wait_until_succeeds(f"kubectl -n apps exec {pod(app)} -- getent hosts {name}", timeout=300)
         # Control for the denials below: the same paths work before the policies.
         allowed("other-d", "db-c")
         allowed("web-a", "db-c")

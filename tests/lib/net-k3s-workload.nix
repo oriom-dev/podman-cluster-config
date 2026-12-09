@@ -225,6 +225,16 @@ in
     config.Entrypoint = [ "/bin/tini" "--" "/bin/sleep" "inf" ];
   };
 
+  # CoreDNS under the name the k3s 1.35 manifest asks for. The full airgap bundle
+  # took over 20 minutes to import on a slow host, and CoreDNS (with our image as
+  # pause) is the only system image this test needs.
+  corednsImage = pkgs.dockerTools.buildImage {
+    name = "docker.io/rancher/mirrored-coredns-coredns";
+    tag = "1.14.1";
+    copyToRoot = pkgs.buildEnv { name = "coredns-image-env"; paths = [ pkgs.coredns ]; };
+    config.Entrypoint = [ "/bin/coredns" ];
+  };
+
   caddyImage = pkgs.dockerTools.buildImage {
     name = "test.local/caddy";
     tag = "local";
