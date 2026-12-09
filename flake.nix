@@ -114,6 +114,13 @@
           pkgs = nixpkgs.legacyPackages.${hostSystem};
           inherit (nixpkgs) lib;
         };
+        # The production container patterns (ports, networks, volumes,
+        # healthchecks) on the pinned Podman, behind the real host firewall
+        # (2 QEMU VMs; needs KVM; a few minutes).
+        podman-runtime = import ./tests/podman-runtime.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+        };
       };
 
       # `nix flake check` evaluates and builds every host system closure.
