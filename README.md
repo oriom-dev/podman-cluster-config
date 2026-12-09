@@ -31,6 +31,7 @@ nix build .#nixosConfigurations.kagoya-vps.config.system.build.toplevel
 | `containers/<name>/` | サービスごとの宣言・ソース・秘密情報・Caddy ルート（`containers/README.md`） |
 | `lib/` | Nix ヘルパーと `bin/vps-*.sh` のデプロイ処理 |
 | `bin/` | ビルド・デプロイ・ロールバック・秘密情報編集・Mosimo の信頼資材の配置 |
+| `HOSTING.md` | サービスを持ち込むときの決まり（置き場所、落ちたとき、公開、コンテナ、秘密情報、静的サイト） |
 | `docs/cluster-roadmap.md` | 今後のクラスタ化ロードマップ |
 
 ## 秘密情報
