@@ -45,7 +45,10 @@ pkgs.testers.runNixOSTest {
 
     virtualisation.podman.enable = true;
     # The test registry is plain HTTP on loopback.
-    virtualisation.containers.registries.insecure = [ registry ];
+    # Podman 6 reads only the V2 registries.conf format.
+    virtualisation.containers.registries.settings.registry = [
+      { location = registry; insecure = true; }
+    ];
 
     services.dockerRegistry = {
       enable = true;
