@@ -111,6 +111,11 @@ IPv6 も確かめる（`(1) ... and none over IPv6 either`）。
 - cni0、flannel.1、Pod の eth0 の MTU は 1230（tailscale0 の 1280 から VXLAN の分を引いたもの）で、IPv6 の最小の MTU（1280）より小さい。このためカーネルは、これらのインターフェースに IPv6 をそもそも付けない（`/proc/sys/net/ipv6/conf/<if>` がなく、リンクローカルのアドレスもない）。そこに届いた IPv6 は、ファイアウォールの前に捨てられる。VXLAN の中や Pod から ingress のホストへ IPv6 で届く道は、今はない。テストは、両ノードの cni0 と flannel.1、worker と ingress の Pod の eth0 で、IPv6 が付いていないこと、アドレスがないこと、MTU が 1280 より小さいこと、ip6tables に同じ規則が入っていることを確かめる。MTU を上げたり、IPv6 のクラスタ CIDR を足したりして IPv6 が付くと、テストは失敗して、その道（worker のホストから VXLAN 越しに ingress の flannel.1、ingress の Pod から同じリンクの cni0）を試すように直すことを求める。ip6tables の規則は、そのときの備え。
 - そのほかの ingress の IPv6 のアドレス（eth1 のテスト網の `2001:db8:1::2` とリンクローカル、tailscale0 の `fd7a:115c:a1e0::1` とリンクローカル。eth0 はテストの駆動用の QEMU の網で、本番にないので除く）について、9999、22、10250 が ingress 自身から開いていることを対照にし（IPv6 で listen していないポートは飛ばして記録する）、worker のホストからは届かないこと（tailnet は ACL、テスト網はファイアウォールで落ちる）、worker の Pod からは接続できないことを確かめる。eth1 はテスト網（本番ではインターネット）なので、そこの 22 は開いていてよく、試すのは 9999 と 10250。
 
+**このテストが示していないこと。** IPv6 については、このテストは「今の VM の条件で、Pod の側のインターフェースに IPv6 が付いていない」ことを確かめているだけで、IPv6 の Pod の経路をファイアウォールが止めることは実証していない。MTU 1230 で IPv6 が付かないのは、この VM の条件（tailscale0 の MTU 1280 の上の VXLAN）によるもので、本番の VPS で同じになる保証はない（MTU、CNI の設定、デュアルスタックの CIDR などで変わる）。本番に移すときは、次のどちらかをすること。
+
+- 本番のノードで、cni0、flannel.1、Pod の eth0 の IPv6 の状態（`/proc/sys/net/ipv6/conf/<if>` があるか、アドレスがあるか）を確かめる。付いているなら、IPv6 を明示的に無効にする（例：`net.ipv6.conf.<if>.disable_ipv6=1` を、インターフェースができたあとに設定する）。
+- または、IPv6 が付いている条件で、このテストの IPv6 の部分を広げ、worker のホストから VXLAN 越しに ingress の flannel.1 へ、ingress の Pod から同じリンクの cni0 へ、IPv6 で届かないこと（ip6tables の規則で落ちること）を確かめる。
+
 ### VXLAN を通すと、信頼の境界が変わる
 
 本番の ACL に worker → ingress の 8472/udp を足すと、tailnet の ACL は Pod の通信を区別できなくなる。外側は常にノードの IP どうしの 8472/udp で、中身（送信元の Pod の IP、宛先、ポート）は ACL から見えない。
