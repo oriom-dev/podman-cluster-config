@@ -126,12 +126,16 @@ let
         allowedUDPPorts = [ 8472 ];
       };
       interfaces.eth1.allowedTCPPorts = [ 22 ];
-      # Each -I 1 lands above the previous one, so the server's accept ends up first.
+      # ip46tables (the firewall's helper) applies each rule to IPv4 and IPv6:
+      # both interfaces carry IPv6 link-local addresses, and a host may have
+      # global IPv6 too. Each -I 1 lands above the previous one, so the
+      # server's accept ends up first. (ICMPv6 neighbour discovery is not
+      # tracked by conntrack, so it is never NEW and still works.)
       extraCommands = ''
-        iptables -w -I nixos-fw 1 -i flannel.1 -m conntrack --ctstate NEW -j nixos-fw-log-refuse
-        iptables -w -I nixos-fw 1 -i cni0 -m conntrack --ctstate NEW -j nixos-fw-log-refuse
+        ip46tables -I nixos-fw 1 -i flannel.1 -m conntrack --ctstate NEW -j nixos-fw-log-refuse
+        ip46tables -I nixos-fw 1 -i cni0 -m conntrack --ctstate NEW -j nixos-fw-log-refuse
       '' + lib.optionalString (role == "server") ''
-        iptables -w -I nixos-fw 1 -i cni0 -p tcp --dport 6443 -m conntrack --ctstate NEW -j nixos-fw-accept
+        ip46tables -I nixos-fw 1 -i cni0 -p tcp --dport 6443 -m conntrack --ctstate NEW -j nixos-fw-accept
       '';
     };
   };
@@ -224,8 +228,10 @@ pkgs.testers.runNixOSTest {
 
     def enroll(m, ip, tag):
         # The CLI talks to the daemon's socket, which can lag the unit on a slow host.
+        # Reusable: tailscaled retries a register request whose connection broke
+        # after Headscale had already consumed a one-time key ("authkey already used").
         key = headscale.wait_until_succeeds(
-            f"headscale preauthkeys create --tags {tag} --expiration 10m -o json | jq -er .key", timeout=300).strip()
+            f"headscale preauthkeys create --reusable --tags {tag} --expiration 10m -o json | jq -er .key", timeout=300).strip()
         m.wait_for_unit("tailscaled")
         m.succeed(f"tailscale up --login-server=https://headscale --auth-key={key} "
                   f"--hostname={m.name} --accept-dns=false --netfilter-mode=off --timeout=60s")
@@ -269,6 +275,15 @@ pkgs.testers.runNixOSTest {
         # socat reports its own connect-timeout as "Operation now in progress".
         t.assertRegex(out, "timed out|Operation now in progress", f"{what} must be dropped: {out}")
         t.assertNotIn("Connection refused", out)
+
+    def unreachable(m, cmd, what):
+        # No connection, whatever the reason (no IPv6 route, no neighbour,
+        # dropped), as long as no listener answered.
+        status, out = m.execute(f"{cmd} 2>&1")
+        print(f"NETK3S-HOSTPORT6 {what}: status={status} {out.strip().splitlines()[-1:]}")
+        t.assertNotEqual(status, 0, f"{what} should not connect: {out}")
+        t.assertNotIn("Connection refused", out)
+        t.assertNotIn("open", out)
 
     def get(host):
         # ("000", "") when curl gets no HTTP answer at all.
@@ -370,6 +385,84 @@ pkgs.testers.runNixOSTest {
             blocked(worker, f"socat -T3 TCP:{addr}:{port},connect-timeout=3 -", f"worker host -> {addr}:{port}")
             blocked(worker, f"kubectl -n probe exec {pod('probe-w', 'probe')} -- socat -T3 TCP:{addr}:{port},connect-timeout=3 -",
                     f"worker Pod -> {addr}:{port}")
+
+    with subtest("(1) ... and none over IPv6 either"):
+        # IPv6 is on (as on the production VPS, which has a global address).
+        t.assertEqual(ingress.succeed("cat /proc/sys/net/ipv6/conf/all/disable_ipv6").strip(), "0")
+        # cni0, flannel.1 and the Pods' eth0 have MTU 1230 (tailscale0's 1280
+        # minus VXLAN), below IPv6's minimum of 1280, so the kernel does not
+        # attach IPv6 to them at all: no address, and IPv6 arriving on them is
+        # dropped before the firewall. The ip6tables rules stay as the second
+        # line in case that ever changes (a larger MTU, or a dual-stack CIDR).
+        def v6_state(m, iface, ns=None):
+            run = (lambda c: worker.execute(f"kubectl -n probe exec {ns} -- {c}")) if ns else m.execute
+            attached = run(f"test -d /proc/sys/net/ipv6/conf/{iface}")[0] == 0
+            mtu = run(f"cat /sys/class/net/{iface}/mtu")[1].strip()
+            inet6 = run("cat /proc/net/if_inet6")[1].splitlines()
+            addrs = "; ".join(l.split()[0] for l in inet6 if l.split()[-1:] == [iface])
+            where = ns or m.name
+            print(f"NETK3S-HOSTPORT6 {where} {iface}: mtu={mtu} ipv6-attached={attached} addresses={addrs!r}")
+            return attached, mtu, addrs
+        pod_ifaces = [(m, i, None) for m in [ingress, worker] for i in ["cni0", "flannel.1"]]
+        pod_ifaces += [(worker, "eth0", pod("probe-w", "probe")), (worker, "eth0", pod("probe-i", "probe"))]
+        for m, iface, ns in pod_ifaces:
+            attached, mtu, addrs = v6_state(m, iface, ns)
+            t.assertEqual(addrs, "", f"{ns or m.name} {iface} has an IPv6 address; extend this test to probe it")
+            if attached:
+                t.fail(f"IPv6 is attached to {ns or m.name} {iface}; extend this test to probe it")
+            t.assertLess(int(mtu), 1280)
+
+        # The same rules are in ip6tables on both nodes.
+        for m in [ingress, worker]:
+            rules = m.succeed("ip6tables -w -S nixos-fw")
+            for iface in ["flannel.1", "cni0"]:
+                t.assertIn(f"-i {iface} -m conntrack --ctstate NEW -j nixos-fw-log-refuse", rules, m.name)
+
+        ingress.succeed("systemd-run --unit=probe9999v6 socat TCP6-LISTEN:9999,ipv6only=1,fork,reuseaddr SYSTEM:'echo open'")
+        ingress.wait_until_succeeds("ss -6 -ltn | grep -q ':9999 '")
+        # Every IPv6 address of ingress except lo, the Pod veths and eth0 (the
+        # test driver's own QEMU user network, absent in production).
+        lines = ingress.succeed("ip -6 -o addr show | awk '$2 != \"lo\" && $2 != \"eth0\" && $2 !~ /^veth/ {print $2, $4}'").strip().splitlines()
+        targets6 = [(i, a.split("/")[0]) for i, a in (l.split() for l in lines)]
+        print(f"NETK3S-HOSTPORT6 ingress IPv6 addresses: {targets6}")
+        t.assertTrue(targets6, "ingress has IPv6 addresses to test")
+
+        def sock(addr, zone, port):
+            scoped = f"{addr}%{zone}" if zone else addr
+            return f"socat -T3 TCP6:[{scoped}]:{port},connect-timeout=3 -"
+
+        checks = []
+        for iface, addr in targets6:
+            ll = addr.startswith("fe80:")
+            # eth1 is the test network (the internet in production), where sshd is open on purpose.
+            ports = [9999, 10250] if iface == "eth1" else [9999, 22, 10250]
+            for port in ports:
+                # Control: open from the ingress host itself.
+                status, out = ingress.execute(f"{sock(addr, iface if ll else None, port)} </dev/null 2>&1")
+                if status != 0:
+                    t.assertEqual(port, 10250, f"{iface} [{addr}]:{port} must be open locally: {out}")
+                    print(f"NETK3S-HOSTPORT6 {iface} [{addr}]:{port} not listening on IPv6; skipped")
+                    continue
+                checks.append((iface, addr, ll, port))
+        t.assertTrue(checks)
+
+        # The worker host: global addresses by its own routing (tailnet or the
+        # test network), link-local ones on the shared link. A tailnet
+        # link-local address is not routed between peers, so it is only
+        # required to stay closed.
+        for iface, addr, ll, port in checks:
+            what = f"worker host -> {iface} [{addr}]:{port}"
+            if ll and iface == "eth1":
+                blocked(worker, sock(addr, "eth1", port), what)
+            elif ll:
+                unreachable(worker, sock(addr, iface, port), what)
+            else:
+                blocked(worker, sock(addr, None, port), what)
+        # A worker Pod.
+        probe_w = pod("probe-w", "probe")
+        for iface, addr, ll, port in checks:
+            unreachable(worker, f"kubectl -n probe exec {probe_w} -- {sock(addr, 'eth0' if ll else None, port)}",
+                        f"worker Pod -> {iface} [{addr}]:{port}")
 
     with subtest("(2) default deny, explicit edges only, Services by name"):
         kubectl("apply -f ${w.policies}")

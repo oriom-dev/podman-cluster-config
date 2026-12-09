@@ -65,7 +65,7 @@ REPL では、テストスクリプトの関数がそのまま使える。テス
 start_all()
 headscale.wait_for_unit("headscale"); headscale.wait_for_open_port(443)
 def enroll(m, tag):
-    key = headscale.wait_until_succeeds(f"headscale preauthkeys create --tags {tag} --expiration 10m -o json | jq -er .key", timeout=300).strip()
+    key = headscale.wait_until_succeeds(f"headscale preauthkeys create --reusable --tags {tag} --expiration 10m -o json | jq -er .key", timeout=300).strip()
     m.wait_for_unit("tailscaled")
     m.succeed(f"tailscale up --login-server=https://headscale --auth-key={key} --hostname={m.name} --accept-dns=false --netfilter-mode=off --timeout=60s")
 enroll(ingress, "tag:ingress")   # 先に ingress（100.64.0.1）
@@ -102,7 +102,14 @@ ingress.succeed("systemctl start k3s"); worker.wait_until_succeeds("kubectl get 
 - ホストが開いた接続の戻り（kubelet のプローブ）は NEW ではないので通る。
 - 全体に開けたポート（sshd の `openFirewall`、80/443 など）も、この規則より後ろなので、Pod や VXLAN からは届かない。本番のホストに k3s を入れるときは、同じ規則が要る。
 
+規則は IPv4 と IPv6 の両方に入れる（NixOS のファイアウォールの `ip46tables`）。ホストの IPv6 は有効で、本番の VPS にはグローバルの IPv6 もある。ICMPv6 の近隣探索は conntrack が追わない（NEW にならない）ので、この規則には当たらない。
+
 テストでは、ingress の tailnet の IP、flannel.1 の IP、cni0 の IP のそれぞれで、9999（テスト用の listener）、22（sshd）、10250（kubelet）に、worker のホストと worker の Pod（ポリシーのない `probe` 名前空間）から届かないことを確かめる。どれも、ingress 自身からは開いていることを対照として先に確かめる。
+
+IPv6 も確かめる（`(1) ... and none over IPv6 either`）。
+
+- cni0、flannel.1、Pod の eth0 の MTU は 1230（tailscale0 の 1280 から VXLAN の分を引いたもの）で、IPv6 の最小の MTU（1280）より小さい。このためカーネルは、これらのインターフェースに IPv6 をそもそも付けない（`/proc/sys/net/ipv6/conf/<if>` がなく、リンクローカルのアドレスもない）。そこに届いた IPv6 は、ファイアウォールの前に捨てられる。VXLAN の中や Pod から ingress のホストへ IPv6 で届く道は、今はない。テストは、両ノードの cni0 と flannel.1、worker と ingress の Pod の eth0 で、IPv6 が付いていないこと、アドレスがないこと、MTU が 1280 より小さいこと、ip6tables に同じ規則が入っていることを確かめる。MTU を上げたり、IPv6 のクラスタ CIDR を足したりして IPv6 が付くと、テストは失敗して、その道（worker のホストから VXLAN 越しに ingress の flannel.1、ingress の Pod から同じリンクの cni0）を試すように直すことを求める。ip6tables の規則は、そのときの備え。
+- そのほかの ingress の IPv6 のアドレス（eth1 のテスト網の `2001:db8:1::2` とリンクローカル、tailscale0 の `fd7a:115c:a1e0::1` とリンクローカル。eth0 はテストの駆動用の QEMU の網で、本番にないので除く）について、9999、22、10250 が ingress 自身から開いていることを対照にし（IPv6 で listen していないポートは飛ばして記録する）、worker のホストからは届かないこと（tailnet は ACL、テスト網はファイアウォールで落ちる）、worker の Pod からは接続できないことを確かめる。eth1 はテスト網（本番ではインターネット）なので、そこの 22 は開いていてよく、試すのは 9999 と 10250。
 
 ### VXLAN を通すと、信頼の境界が変わる
 
@@ -131,11 +138,11 @@ k3s 同梱の CoreDNS は `--disable coredns` で止めて、自分のマニフ�
 
 ## 結果（2026-12-09、nixpkgs 26.05.20260409、k3s 1.35.2+k3s1、Headscale 0.28.0、tailscale 1.96.5）
 
-CoreDNS は nixpkgs の 1.14.2。テストスクリプトは 345 秒（HDD の WSL、閉包の先読みと build-dir を /dev/shm に置く形で）。
+CoreDNS は nixpkgs の 1.14.2。テストスクリプトは 388 秒（HDD の WSL、閉包の先読みと build-dir を /dev/shm に置く形で）。
 
 | # | 結果 |
 |---|---|
-| (1) | k3s は tailnet の上で組めた（InternalIP は 100.64.0.1 と 100.64.0.2）。flannel は vxlan、公開 IP は tailnet の IP。tailscale0 の MTU は 1280、flannel.1 と Pod の eth0 は 1230。CoreDNS は worker と ingress に 1 つずつ。ACL には worker から ingress への TCP を一つも入れていないが、server から agent の Pod への `kubectl exec` が通る（agent が開いたトンネルを使うため。egress-selector-mode が既定の agent）。ingress の tailnet の IP（100.64.0.1）、flannel.1 の IP（10.42.1.0）、cni0 の IP（10.42.1.1）の 9999、22、10250 の 9 つは、ingress 自身からはすべて開いていて、worker のホストからも worker の Pod からも、すべて応答なし（connect のタイムアウト）。sshd はテスト網（eth1）からは答える |
+| (1) | k3s は tailnet の上で組めた（InternalIP は 100.64.0.1 と 100.64.0.2）。flannel は vxlan、公開 IP は tailnet の IP。tailscale0 の MTU は 1280、flannel.1 と Pod の eth0 は 1230。CoreDNS は worker と ingress に 1 つずつ。ACL には worker から ingress への TCP を一つも入れていないが、server から agent の Pod への `kubectl exec` が通る（agent が開いたトンネルを使うため。egress-selector-mode が既定の agent）。ingress の tailnet の IP（100.64.0.1）、flannel.1 の IP（10.42.1.0）、cni0 の IP（10.42.1.1）の 9999、22、10250 の 9 つは、ingress 自身からはすべて開いていて、worker のホストからも worker の Pod からも、すべて応答なし（connect のタイムアウト）。sshd はテスト網（eth1）からは答える。IPv6: cni0、flannel.1、Pod の eth0 は両ノードとも MTU 1230 で IPv6 が付いていない（アドレスなし）。ip6tables にも同じ規則が入っている。ingress のほかの IPv6 のアドレス（eth1 の 2001:db8:1::2 とリンクローカル、tailscale0 の fd7a:115c:a1e0::1 とリンクローカル）の 9999、22、10250（eth1 は 9999 と 10250）は、ingress 自身からはすべて開いていて（kubelet も IPv6 で listen している）、worker のホストからも worker の Pod からも届かない |
 | (2) | ポリシーの前は、全部の経路と Caddy の 5 つの名前が通る。既定拒否（ingress と egress）と、辺ごとの 2 つの NetworkPolicy だけで、宣言した辺だけが通る。同じノード、別のノード、どちらの向き（ingress→worker、worker→ingress）でも同じ。Service の名前でつながり、受け側には送り手の Pod の IP がそのまま見える。宣言していない組み合わせは、名前は引けて、接続は `Connection refused`（kube-router の REJECT）。other-d の egress を全部開けても、api-b と db-c は受け側のポリシーで拒否する。2 MB の転送が通る |
 | (3) | Caddy は ingress の Pod（hostPort 80）。辺のある web-a と api-b は 200、Caddyfile にあっても辺のない db-c と other-d は 502（ポリシーの前は 200） |
 | (4) | server（k3s のプロセス）を止めても、入口の 3 つとも 200。worker の VM ごと止めると、web-a の入口は名前（a.test）でも固定の ClusterIP（a-ip.test）でも 200（ingress の CoreDNS が答える）、上流が worker にある b.test は 502。ingress のコンテナは 7 つとも動き続け、web-a から db-c は `Connection refused` のまま（NetworkPolicy も効いたまま） |
