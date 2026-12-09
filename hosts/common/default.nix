@@ -45,10 +45,10 @@
   };
 
   # Bound the journal; unbounded growth reached 3.4 GiB on kagoya-vps.
-  services.journald.extraConfig = ''
-    SystemMaxUse=1G
-    MaxRetentionSec=1month
-  '';
+  services.journald.settings.Journal = {
+    SystemMaxUse = "1G";
+    MaxRetentionSec = "1month";
+  };
 
   environment.systemPackages = with pkgs; [ git podman tailscale ];
 }
