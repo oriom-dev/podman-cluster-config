@@ -6,49 +6,84 @@
 # generation is never deleted), then runs `nix-collect-garbage` without -d so no
 # other profile loses generations.
 #
-# Hosts with a deployment protocol can name its lock and transaction files; the
-# run then waits for the lock and skips the week while a transaction is open.
+# The run takes no deployment lock: every system a deployment needs is a GC root
+# (see lib/vps/remote/host.sh), so collecting mid-deployment is safe. It only
+# defers to a deployment transaction that is younger than `staleAfterSeconds`, to
+# keep its I/O away from the health checks.
+#
+# Failures never leave a failed unit behind. The deploy health checks require an
+# empty `systemctl --failed` (kagoya-vps) and `is-system-running == running`
+# (home-desktop); a failed housekeeping run must not block deploys or recovery.
+# Problems go to the journal at warning level and to the status file instead.
+#
+# Removing generations does not rewrite the boot menu until the next switch, so
+# entries for deleted generations stay listed (and unbootable) until then, as with
+# nix.gc. The default entry is always the current generation.
 { config, lib, pkgs, ... }:
 let
   cfg = config.oriom.nixGenerationGc;
 
+  stateDir = "/var/lib/oriom-nix-generation-gc";
+
   script = pkgs.writeShellApplication {
     name = "oriom-nix-generation-gc";
-    runtimeInputs = with pkgs; [ coreutils util-linux config.nix.package ];
+    runtimeInputs = with pkgs; [ coreutils gnused config.nix.package ];
     text = ''
-      lock_file=${lib.escapeShellArg (toString cfg.deployLock.file)}
-      lock_user=${lib.escapeShellArg cfg.deployLock.user}
-      transaction_file=${lib.escapeShellArg (toString cfg.deployLock.transactionFile)}
+      state_dir=${stateDir}
+      transaction_file=${lib.escapeShellArg (toString cfg.transactionFile)}
+      stale_after=${toString cfg.staleAfterSeconds}
+      now=$(date +%s)
+      result=ok
 
-      if [[ -n $lock_file ]]; then
-        if [[ ! -e $lock_file ]]; then
-          # Create it as the deploy user: a root-owned lock would make the
-          # deploy scripts' `exec 9>lock` fail with permission denied.
-          runuser -u "$lock_user" -- mkdir -p "$(dirname -- "$lock_file")"
-          runuser -u "$lock_user" -- touch "$lock_file"
-        fi
-        exec 9<"$lock_file"
-        if ! flock -w ${toString cfg.deployLock.waitSeconds} 9; then
-          echo "deployment lock still held after ${toString cfg.deployLock.waitSeconds}s; skipping this run" >&2
+      # The "<N>" prefixes set the journal priority (4 = warning, 3 = error).
+      warn() {
+        printf '<4>warning: %s\n' "$*"
+        result=warning
+      }
+
+      record() {
+        local skips=$1
+        printf 'last_run=%s\nresult=%s\nconsecutive_skips=%s\n' \
+          "$(date -u -d "@$now" +%Y-%m-%dT%H:%M:%SZ)" "$result" "$skips" \
+          > "$state_dir/last-run.tmp"
+        mv "$state_dir/last-run.tmp" "$state_dir/last-run"
+      }
+
+      previous_skips=0
+      if [[ -f $state_dir/last-run ]]; then
+        previous_skips=$(sed -n 's/^consecutive_skips=\([0-9]\+\)$/\1/p' "$state_dir/last-run")
+        previous_skips=''${previous_skips:-0}
+      fi
+
+      if [[ -n $transaction_file && -e $transaction_file ]]; then
+        age=$(( now - $(stat -c %Y "$transaction_file") ))
+        if (( age < stale_after )); then
+          skips=$(( previous_skips + 1 ))
+          result="skipped: deployment transaction open for ''${age}s"
+          if (( skips >= 2 )); then
+            printf '<3>error: skipped %s runs in a row; %s\n' "$skips" "$result"
+          else
+            printf '<4>warning: %s; skipping this run\n' "$result"
+          fi
+          record "$skips"
           exit 0
         fi
-        # Deploy phases release the lock between test, switch and complete; the
-        # transaction file marks the whole span, including the test activation.
-        if [[ -n $transaction_file && -e $transaction_file ]]; then
-          echo "deployment transaction open ($transaction_file); skipping this run" >&2
-          exit 0
-        fi
+        # The watchdog restores the old system after 30 minutes but leaves the
+        # transaction file for vps-recover.sh. Every system is still rooted, so
+        # collect anyway and say so.
+        warn "stale deployment transaction ($transaction_file, ''${age}s old); collecting anyway; run bin/vps-recover.sh"
       fi
 
       profiles=(${lib.escapeShellArgs cfg.profiles})
       for profile in "''${profiles[@]}"; do
-        if [[ -e $profile ]]; then
-          echo "trimming $profile to the newest ${toString cfg.keep} generations"
-          nix-env --profile "$profile" --delete-generations +${toString cfg.keep}
-        fi
+        [[ -e $profile ]] || continue
+        echo "trimming $profile to the newest ${toString cfg.keep} generations"
+        nix-env --profile "$profile" --delete-generations +${toString cfg.keep} ||
+          warn "failed to trim $profile"
       done
 
-      nix-collect-garbage
+      nix-collect-garbage || warn 'nix-collect-garbage failed'
+      record 0
     '';
   };
 in
@@ -62,9 +97,9 @@ in
       type = lib.types.ints.between 2 100;
       default = 10;
       description = ''
-        Generations kept per profile, the current one included. Also the number of
-        boot loader entries. At least 2, so the generation before the current one
-        always survives.
+        Generations kept per profile, the current one included. Also the default
+        number of boot loader entries. At least 2, so the generation before the
+        current one always survives.
       '';
     };
 
@@ -81,59 +116,52 @@ in
       description = "systemd OnCalendar expression for the run.";
     };
 
-    deployLock = {
-      file = lib.mkOption {
-        type = lib.types.nullOr lib.types.path;
-        default = null;
-        description = "flock file shared with the deployment scripts.";
-      };
-      user = lib.mkOption {
-        type = lib.types.str;
-        default = "root";
-        description = "Owner used when the lock file has to be created.";
-      };
-      transactionFile = lib.mkOption {
-        type = lib.types.nullOr lib.types.path;
-        default = null;
-        description = "File that exists while a deployment transaction is open.";
-      };
-      waitSeconds = lib.mkOption {
-        type = lib.types.ints.positive;
-        default = 3600;
-        description = "How long to wait for the lock before skipping the run.";
-      };
+    transactionFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = "File that exists while a deployment transaction is open.";
+    };
+
+    staleAfterSeconds = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 2 * 3600;
+      description = ''
+        A transaction file older than this is treated as left behind (the recovery
+        watchdog fires after 30 minutes): the run warns and collects anyway.
+      '';
     };
   };
 
   config = lib.mkIf cfg.enable {
-    nix.gc.automatic = false;
+    nix.gc.automatic = lib.mkDefault false;
 
-    boot.loader.systemd-boot.configurationLimit = cfg.keep;
-    boot.loader.grub.configurationLimit = cfg.keep;
+    boot.loader.systemd-boot.configurationLimit = lib.mkDefault cfg.keep;
+    boot.loader.grub.configurationLimit = lib.mkDefault cfg.keep;
 
     systemd.services.oriom-nix-generation-gc = {
       description = "Trim Nix profiles to the newest ${toString cfg.keep} generations and collect garbage";
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = lib.getExe script;
+        # "-": an unexpected failure is logged but does not mark the unit failed.
+        ExecStart = "-${lib.getExe script}";
+        StateDirectory = "oriom-nix-generation-gc";
         Nice = 19;
         IOSchedulingClass = "idle";
-        CPUSchedulingPolicy = "idle";
       };
       startAt = cfg.dates;
+      # A switch must not restart (and wait for) a running GC.
+      restartIfChanged = false;
     };
     systemd.timers.oriom-nix-generation-gc.timerConfig.Persistent = true;
 
     # Hard-link identical store files once a week, an hour after the GC so it
-    # only scans what survived. Idle priority keeps it off the services' CPUs.
+    # only scans what survived. nixpkgs already runs it at idle priority with
+    # restartIfChanged = false; only failures need to stay out of `--failed`.
     nix.optimise = {
       automatic = true;
       dates = [ "Sun 20:30 UTC" ];
     };
-    systemd.services.nix-optimise.serviceConfig = {
-      Nice = 19;
-      IOSchedulingClass = "idle";
-      CPUSchedulingPolicy = "idle";
-    };
+    systemd.services.nix-optimise.serviceConfig.ExecStart =
+      lib.mkForce "-${lib.getExe' config.nix.package "nix-store"} --optimise";
   };
 }

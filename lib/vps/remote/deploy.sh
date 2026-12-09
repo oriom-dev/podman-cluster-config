@@ -59,6 +59,7 @@ complete_deploy() {
   [[ $(git -C "$REPOSITORY" rev-parse HEAD) == "$TX_COMMIT" ]] || fail 'production checkout mismatch'
   set_profile "$ROLLBACK_PROFILE" "$TX_OLD_SYSTEM"
   clear_transaction "$TX_WATCHDOG"
+  clear_candidate_profile
   printf 'deployed_commit=%s\ndeployed_system=%s\nrollback_system=%s\n' \
     "$TX_COMMIT" "$TX_NEW_SYSTEM" "$TX_OLD_SYSTEM"
 }

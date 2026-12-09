@@ -162,6 +162,16 @@ copy_system() {
     copy --to "ssh://$VPS_TARGET" "$system_path"
 }
 
+# Roots the copied system on the VPS before test activation. If the weekly GC
+# collected it in the moment between the copy and the root, copy it once more.
+stage_system() {
+  local system_path=$1
+  run_remote stage.sh "$system_path" && return 0
+  note 'staging failed; copying the system again in case it was collected'
+  copy_system "$system_path"
+  run_remote stage.sh "$system_path" || fail 'failed to stage the copied system on the VPS'
+}
+
 external_health() {
   local check_deployment=${1:-} pds_health appview_status mc_internal_status
   pds_health=$(curl --fail --silent --show-error \

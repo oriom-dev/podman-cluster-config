@@ -23,6 +23,7 @@ system_path=$(build_system)
 note 'verifying strict SSH access'
 ssh "${SSH_OPTIONS[@]}" "$VPS_TARGET" true
 copy_system "$system_path"
+stage_system "$system_path"
 
 transaction_active=1
 cleanup() {

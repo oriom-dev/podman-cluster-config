@@ -15,6 +15,11 @@ printf 'remote_commit=%s\nremote_tree=%s\nactive_system=%s\npersistent_system=%s
   "$(git -C "$REPOSITORY" rev-parse HEAD)" "$remote_tree" \
   "$(readlink -e /run/current-system)" "$(readlink -e /nix/var/nix/profiles/system)" \
   "$rollback_system" "$transaction"
+if [[ -r $GC_STATUS_FILE ]]; then
+  sed 's/^/nix_gc_/' "$GC_STATUS_FILE"
+else
+  printf 'nix_gc_last_run=never\n'
+fi
 nixos-version --json
 systemctl show mosimo-pds mosimo-bsaf mosimo-bsaf-publisher \
   podman-cluster-hello podman-jpost-api podman-mc-whitelist-db podman-mc-whitelist-auth \

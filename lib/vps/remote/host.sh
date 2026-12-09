@@ -4,6 +4,10 @@ set -euo pipefail
 readonly REPOSITORY=/home/operator/podman-cluster-config
 readonly ROLLBACK_PROFILE=/nix/var/nix/profiles/oriom-deploy-rollback
 readonly TRANSACTION_PROFILE=/nix/var/nix/profiles/oriom-deploy-transaction
+# Roots a copied system from stage.sh until the deployment completes, so the
+# weekly GC (modules/nix-generation-gc.nix) cannot collect it before test.
+readonly CANDIDATE_PROFILE=/nix/var/nix/profiles/oriom-deploy-candidate
+readonly GC_STATUS_FILE=/var/lib/oriom-nix-generation-gc/last-run
 readonly STATE_DIR=/home/operator/.local/state/oriom-vps
 readonly TRANSACTION_FILE=/home/operator/.local/state/oriom-vps/transaction
 
@@ -152,6 +156,12 @@ set_profile() {
   [[ $(readlink -e "$profile") == "$system_path" ]] || fail "failed to set profile $profile"
 }
 
+clear_candidate_profile() {
+  sudo -n rm -f "$CANDIDATE_PROFILE"
+  sudo -n find /nix/var/nix/profiles -maxdepth 1 \
+    -name 'oriom-deploy-candidate-*-link' -delete
+}
+
 clear_transaction_profile() {
   sudo -n rm -f "$TRANSACTION_PROFILE"
   sudo -n find /nix/var/nix/profiles -maxdepth 1 \
@@ -227,6 +237,7 @@ restore_transaction() {
   [[ $(readlink -e /nix/var/nix/profiles/system) == "$old_system" ]] ||
     fail 'persistent system was not restored'
   clear_transaction "$watchdog"
+  clear_candidate_profile
   printf 'recovered_transaction=%s\nrestored_system=%s\n' "$kind" "$old_system"
 }
 
@@ -236,5 +247,6 @@ verify_stable_system() {
   profile_system=$(readlink -e /nix/var/nix/profiles/system)
   [[ $active_system == "$profile_system" ]] || fail 'active and persistent systems differ'
   wait_for_health || fail 'active system is unhealthy'
+  clear_candidate_profile
   printf 'transaction=none\nstable_system=%s\n' "$active_system"
 }
