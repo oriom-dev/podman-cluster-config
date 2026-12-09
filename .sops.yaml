@@ -6,21 +6,31 @@
 #
 # Private keys (never committed):
 #   dell2_nixos  -> .config/age.txt on the operator workstation
+#   desktop1_nixos -> ./.config/age.txt
 #   kagoya_vps1  -> /var/lib/sops-nix/key.txt on kagoya-vps (backup: .config/kagoya_vps1.age.txt)
 #   home_desktop -> /etc/ssh/ssh_host_ed25519_key on home-desktop
 keys:
   - &dell2_nixos age1mr8f7566yywrvj8ezqggyxddgeppakyh3tkl7ky2gy2qyq6dp9msg0s9eg
+
+  - &desktop1_nixos age1pq18trv587enesyydel52udstpu56ve46nmfer4jgfudj4dfvnttx7f6sfs3hujrgxxj3k9awaxlx3gat8z9lpjdn0h2kelfg37k65fvux60snzyvvd52h67jn8pnmtsn7xs8d7549jcumksf67u7kvr0j5dxl5xa8656vp5h98juz37stcg02xke8wdqzp8zrlk4rgg6a2v2m8v6mtcfefaa3gnx7844pp92u0c6adhfl7ve26zvfyl4gef5fzkzux8jnmfqamn5ut85dhztfewuzkj093layqd83elsn2hwpj2l3sn2e33t94ylpm2x8csmvhk0y2s734w7fyrqm8mltje4l4zafelphrexuv68puu3ajwafvxl885uyck24s0evhz6zx0cxpez0qj72cce4ta6nfxwf4z4t2dd6cgvs0fxz3d3p8z7gfz4vc48ns2z567mrmz6yk6tauzdu2vk80hf2cc9pvp9nre0htc3s7dn3e43ksjauv5um2ue3c0wk4ng5xms888fvw8n3m98lzvzty82hdrxhxxp3ekd9yk49y550k2jtmcq9xylzvxte9w85n5lrps2u20wkzt6zt36ev29dt9233ey9pxgj89y594jshrajj9c0kgcvftjxjxz4wgj7xr849cwshxfmzmp9sqajrxl48p24rq59q85y4csrk6sf0naytu4qccknqvw8qj5a4n6xg075ezky39pkpcadm2u90c2zvlqr5t5mztdqw50k2d9ssw95r6g28ux8utxq6jl2qj3v2u9e3pqe54lm298djnzdddylzv9dqvxu95qvps0yv5vl95yhpsxgefw4g4a692wrnk2gu9vte074ckgs5a4z34tm4qv7q3wq6s9dqu7ezakn6pj7ysslr0j2m3ksudzufp2fz0te3dsy8v4m2x4fk8g45tqtkpd3pz6jzl9nkrvyeq2s3jsj6x5py59n4nrzsr3tle85e0rqcwtk5smmxpz63dtqfagfsnugkqnhlgzhmpx8v97w9crr9m8fuvc0cy9klg2cwcwjmqtaruuds46mcfnrdegjcsu94lnu9fs4gvdtdtzkf2wswcz965535gfzuz59vwzjafpzrtxvgaekg3gn65tn4j953jlp2r54uxzetqa8czwncwjxggk26xxjy96unfs3m320gwk0mm09xmvapphfnycpg4cf7r3yd9zgyke2r05fpu75svzkcghd22j2x2pnphactrwqhwqnyyjw6zu5yqerg8k296yks0vsndjh26jm4wwcvnjm5etgzwgape9xs0whtzyupc05yx3r933e7f9qgryy4duzwasp59qcpyjgkvunznz0a3d4up7xfg2phsemd9rxpvxs3z7tqrgfpa28j2u0rzsl0w9mpgzskgyrer36fe6wfrs7wyp9wppgfxsut05msf36nt8yvhd2ee6jlm3fczy8r3vpjv6gmvlx5dv97f594rmjy0v2yexw5ag0dhynz00f543def48av3ys73tlwvgunff43m05xv0fcfn9xh8r3qn0f9ymzlrt3ehshwtw6uywtqjas54h5hz4352qqkcen2y0ry4ndgppvtj39jqrvcdpnrxsxfnylgc2jgfndcke5yskxag8peyxl4j2qz0vpzdq5l3w5pg7w8979y26wchvrvpns97avpefv79qacc9x8kknez22tcec98krxs79s7yqh5rdzu02welq2kfm3qvww98lte2spvc40ppv3kceaz3sr6cjudfk44tcwc57lpqn7v5uhmk4anycu5nrykw2jxntdpaj64uj3ly4a2mw37hqvemy0m0s04d7283pq0sxsnpja8gznvdgtgeexpmf3qtns774hc28zfety3zjxrqksk6qvxche3s9xaa92j2z6ml7jgxqgq0s5a9q72czv6mzw09
+
   - &kagoya_vps1 age1dztjsgkkq6qgr2s2zapjs7h9ffydmrkgh8k4c239ykkjvvj9fvnskhj7dd
-  # From home-desktop's SSH host key (ssh-to-age); changes if the VM is reinstalled.
+
   - &home_desktop age1tf4ftvryalecrx4njcdnw48ttsn9dv3e2k4vyw3e5tfk9qe0uyssjm5ee7
+
+
 creation_rules:
   - path_regex: (^|/)containers/(backup|cluster-dashboard|happyview|jpost-api|mc-whitelist-auth|mc-whitelist-db|oriom-dev)/secrets\.yaml$
     key_groups:
       - age:
           - *dell2_nixos
+          - *desktop1_nixos
           - *kagoya_vps1
+
   - path_regex: (^|/)containers/backup-receiver/secrets\.yaml$
     key_groups:
       - age:
           - *dell2_nixos
+          - *desktop1_nixos
           - *home_desktop
+
