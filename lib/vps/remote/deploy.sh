@@ -8,6 +8,8 @@ test_deploy() {
   revision=$("$new_system/sw/bin/nixos-version" --configuration-revision)
   [[ $revision == "$expected_commit" ]] ||
     fail "system revision $revision does not match $expected_commit"
+  [[ $(readlink -e "$CANDIDATE_PROFILE") == "$new_system" ]] ||
+    fail 'requested system was not staged; run bin/vps-deploy.sh'
   validate_checkout "$expected_commit"
   old_system=$(readlink -e /run/current-system)
   profile_system=$(readlink -e /nix/var/nix/profiles/system)
@@ -59,7 +61,8 @@ complete_deploy() {
   [[ $(git -C "$REPOSITORY" rev-parse HEAD) == "$TX_COMMIT" ]] || fail 'production checkout mismatch'
   set_profile "$ROLLBACK_PROFILE" "$TX_OLD_SYSTEM"
   clear_transaction "$TX_WATCHDOG"
-  clear_candidate_profile
+  # The deployment is done; a leftover candidate only holds disk until the next run.
+  clear_candidate_profile || note 'warning: failed to remove the candidate profile'
   printf 'deployed_commit=%s\ndeployed_system=%s\nrollback_system=%s\n' \
     "$TX_COMMIT" "$TX_NEW_SYSTEM" "$TX_OLD_SYSTEM"
 }

@@ -165,9 +165,11 @@ copy_system() {
 # Roots the copied system on the VPS before test activation. If the weekly GC
 # collected it in the moment between the copy and the root, copy it once more.
 stage_system() {
-  local system_path=$1
-  run_remote stage.sh "$system_path" && return 0
-  note 'staging failed; copying the system again in case it was collected'
+  local system_path=$1 status=0
+  run_remote stage.sh "$system_path" || status=$?
+  (( status == 0 )) && return 0
+  (( status == 3 )) || fail 'failed to stage the copied system on the VPS'
+  note 'the copied system is missing on the VPS; copying it again'
   copy_system "$system_path"
   run_remote stage.sh "$system_path" || fail 'failed to stage the copied system on the VPS'
 }

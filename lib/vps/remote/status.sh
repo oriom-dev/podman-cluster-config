@@ -3,8 +3,10 @@
 [[ $# -eq 0 ]] || fail 'status accepts no arguments'
 acquire_remote_lock
 rollback_system=unavailable
+candidate_system=none
 transaction=none
 [[ -e $ROLLBACK_PROFILE ]] && rollback_system=$(readlink -e "$ROLLBACK_PROFILE")
+[[ -e $CANDIDATE_PROFILE ]] && candidate_system=$(readlink -e "$CANDIDATE_PROFILE")
 [[ -e $TRANSACTION_FILE ]] && transaction=$(sed -n '1p' "$TRANSACTION_FILE")
 if [[ -z $(git -C "$REPOSITORY" status --porcelain=v1 --untracked-files=all) ]]; then
   remote_tree=clean
@@ -15,6 +17,7 @@ printf 'remote_commit=%s\nremote_tree=%s\nactive_system=%s\npersistent_system=%s
   "$(git -C "$REPOSITORY" rev-parse HEAD)" "$remote_tree" \
   "$(readlink -e /run/current-system)" "$(readlink -e /nix/var/nix/profiles/system)" \
   "$rollback_system" "$transaction"
+printf 'candidate_system=%s\n' "$candidate_system"
 if [[ -r $GC_STATUS_FILE ]]; then
   sed 's/^/nix_gc_/' "$GC_STATUS_FILE"
 else

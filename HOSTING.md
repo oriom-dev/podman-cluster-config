@@ -45,6 +45,23 @@ example.oriom.dev {
 }
 ```
 
+## Nix の世代と GC
+
+両ノードとも、週 1 回（日曜 19:30 UTC、月曜 04:30 JST）に Nix の世代を整理します（`modules/nix-generation-gc.nix`）。
+
+- 残すのは、system プロファイルの最新 10 世代です。VPS では、ロールバック用の `oriom-deploy-rollback` も 10 世代残します。ブートメニューのエントリも 10 個までです。
+- 世代を消したあとで `nix-collect-garbage` を実行します。1 時間後に `nix-store --optimise` も実行します（どちらも低い優先度）。
+- 消した世代のブートメニューのエントリは、次の switch まで残ります。選んでも起動できませんが、既定のエントリは今の世代です。
+- GC や optimise が失敗しても、ユニットは failed になりません。デプロイのヘルスチェック（`systemctl --failed`、`is-system-running`）を止めないためです。失敗は journal に warning として残ります（`journalctl -u oriom-nix-generation-gc`）。
+
+### VPS のデプロイとの関係
+
+- `./bin/vps-deploy.sh` は、新しいシステムをコピーした直後に `oriom-deploy-candidate` プロファイルで GC ルートにします。コピーしたシステムがその前に GC で消えていたら、もう一度コピーします。デプロイが完了するか、リカバーが成功すると、このプロファイルは消えます。
+- GC はデプロイのロックを取りません。デプロイに要るシステムはすべて GC ルートになっているので、同時に走っても消えるものはありません。
+- 開いているトランザクション（`~operator/.local/state/oriom-vps/transaction`）が 2 時間より新しいときは、その週の GC をスキップします。2 回続けてスキップすると、journal に error を出します。
+- トランザクションが 2 時間より古いとき（クライアントが止まり、ウォッチドッグが戻したあとなど）は、警告を出して GC を実行します。トランザクションを片付けるには `./bin/vps-recover.sh` を実行します。
+- `./bin/vps-status.sh` は、GC の最後の結果を `nix_gc_last_run`、`nix_gc_result`、`nix_gc_consecutive_skips` に出します。残っている候補は `candidate_system` に出します。home-desktop では journal だけで確かめます。
+
 ## 公開の決まり
 
 - コンテナのポートは **ループバック（`127.0.0.1`）にだけ公開**します。ほかのアドレスへの公開は `nix flake check` で失敗します（`modules/container-policy.nix`）。
