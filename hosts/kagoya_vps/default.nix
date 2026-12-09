@@ -67,6 +67,22 @@
   };
   boot.initrd.availableKernelModules = [ "virtio_pci" "virtio_blk" ];
 
+  # Keep 10 generations of the rollback profile too (lib/vps uses only its newest),
+  # and never collect while bin/vps-deploy.sh or vps-rollback.sh is mid-transaction:
+  # the run takes the same lock as lib/vps/remote and skips the week while the
+  # transaction file exists (test activation through complete).
+  oriom.nixGenerationGc = {
+    profiles = [
+      "/nix/var/nix/profiles/system"
+      "/nix/var/nix/profiles/oriom-deploy-rollback"
+    ];
+    deployLock = {
+      file = "/home/operator/.local/state/oriom-vps/deploy.lock";
+      user = "operator";
+      transactionFile = "/home/operator/.local/state/oriom-vps/transaction";
+    };
+  };
+
   users.users.operator = {
     isNormalUser = true;
     extraGroups = [ "wheel" ];
