@@ -1,0 +1,39 @@
+# Minimal RBAC for annealing-scheduler. Not applied anywhere yet: this is for
+# the k3s VM test cluster. The scheduler lists nodes and pods, creates
+# bindings, and writes events.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: annealing-scheduler
+  namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: annealing-scheduler
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods/binding"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: annealing-scheduler
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: annealing-scheduler
+subjects:
+  - kind: ServiceAccount
+    name: annealing-scheduler
+    namespace: kube-system

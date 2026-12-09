@@ -1,0 +1,23 @@
+# A pod handed to annealing-scheduler. Without spec.schedulerName the default
+# k3s scheduler keeps handling it.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: hello-web
+  labels:
+    app.kubernetes.io/name: hello-web
+  annotations:
+    scheduling.oriom.dev/latency: "high"           # high | medium | low | 0..1
+    scheduling.oriom.dev/talks-to: "hello-api=3"   # app=weight, comma separated
+spec:
+  schedulerName: annealing-scheduler
+  containers:
+    - name: web
+      image: docker.io/library/busybox@sha256:0000000000000000000000000000000000000000000000000000000000000000 # pin a real digest
+      command: ["sleep", "infinity"]
+      resources:
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          memory: 128Mi
