@@ -105,10 +105,10 @@ let
 
   fieldEnv = name: path: { inherit name; valueFrom.fieldRef.fieldPath = path; };
 
-  deployment = name: { node, schedulerName ? null, replicas ? 1, ... }: {
+  deployment = name: { node, schedulerName ? null, replicas ? 1, namespace ? "apps", ... }: {
     apiVersion = "apps/v1";
     kind = "Deployment";
-    metadata = { inherit name; namespace = "apps"; };
+    metadata = { inherit name namespace; };
     spec = {
       inherit replicas;
       selector = appLabel name;
@@ -130,10 +130,10 @@ let
     };
   };
 
-  service = name: { clusterIP ? null, ... }: {
+  service = name: { clusterIP ? null, namespace ? "apps", ... }: {
     apiVersion = "v1";
     kind = "Service";
-    metadata = { inherit name; namespace = "apps"; };
+    metadata = { inherit name namespace; };
     spec = {
       selector.app = name;
       ports = [
@@ -208,11 +208,117 @@ let
     }
   ];
 
+  # A namespace without policies, for probing the hosts themselves from Pods.
+  probes = {
+    probe-w = { node = "worker"; namespace = "probe"; };
+    probe-i = { node = "ingress"; namespace = "probe"; };
+  };
+
+  # Cluster DNS, replacing the one bundled with k3s (`--disable coredns`), so the
+  # image name and its content come from the same nixpkgs and do not depend on
+  # the k3s version. One replica per node (required anti-affinity), and the
+  # Service answers from the node's own replica (internalTrafficPolicy Local):
+  # ingress keeps resolving names when the worker, and the API server with it,
+  # is gone; the kubernetes plugin serves from its last synced state.
+  corednsImageRef = "test.local/coredns:local";
+  dnsLabels = { k8s-app = "kube-dns"; };
+  corefile = ''
+    .:53 {
+        errors
+        health :8080
+        ready :8181
+        kubernetes cluster.local in-addr.arpa ip6.arpa {
+            pods insecure
+            fallthrough in-addr.arpa ip6.arpa
+        }
+        cache 30
+        loop
+        reload
+        loadbalance
+    }
+  '';
+  coredns = [
+    { apiVersion = "v1"; kind = "ServiceAccount"; metadata = { name = "coredns"; namespace = "kube-system"; }; }
+    {
+      apiVersion = "rbac.authorization.k8s.io/v1";
+      kind = "ClusterRole";
+      metadata.name = "test:coredns";
+      rules = [
+        { apiGroups = [ "" ]; resources = [ "endpoints" "services" "pods" "namespaces" ]; verbs = [ "list" "watch" ]; }
+        { apiGroups = [ "discovery.k8s.io" ]; resources = [ "endpointslices" ]; verbs = [ "list" "watch" ]; }
+      ];
+    }
+    {
+      apiVersion = "rbac.authorization.k8s.io/v1";
+      kind = "ClusterRoleBinding";
+      metadata.name = "test:coredns";
+      roleRef = { apiGroup = "rbac.authorization.k8s.io"; kind = "ClusterRole"; name = "test:coredns"; };
+      subjects = [{ kind = "ServiceAccount"; name = "coredns"; namespace = "kube-system"; }];
+    }
+    {
+      apiVersion = "v1";
+      kind = "ConfigMap";
+      metadata = { name = "coredns"; namespace = "kube-system"; };
+      data.Corefile = corefile;
+    }
+    {
+      apiVersion = "apps/v1";
+      kind = "Deployment";
+      metadata = { name = "coredns"; namespace = "kube-system"; labels = dnsLabels; };
+      spec = {
+        replicas = 2;
+        selector.matchLabels = dnsLabels;
+        template = {
+          metadata.labels = dnsLabels;
+          spec = {
+            serviceAccountName = "coredns";
+            priorityClassName = "system-cluster-critical";
+            dnsPolicy = "Default";
+            affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution = [{
+              labelSelector.matchLabels = dnsLabels;
+              topologyKey = "kubernetes.io/hostname";
+            }];
+            containers = [{
+              name = "coredns";
+              image = corednsImageRef;
+              imagePullPolicy = "Never";
+              args = [ "-conf" "/etc/coredns/Corefile" ];
+              ports = [
+                { name = "dns"; containerPort = 53; protocol = "UDP"; }
+                { name = "dns-tcp"; containerPort = 53; protocol = "TCP"; }
+              ];
+              readinessProbe.httpGet = { path = "/ready"; port = 8181; };
+              livenessProbe.httpGet = { path = "/health"; port = 8080; };
+              resources.limits.memory = "64Mi";
+              volumeMounts = [{ name = "config"; mountPath = "/etc/coredns"; readOnly = true; }];
+            }];
+            volumes = [{ name = "config"; configMap.name = "coredns"; }];
+          };
+        };
+      };
+    }
+    {
+      apiVersion = "v1";
+      kind = "Service";
+      metadata = { name = "kube-dns"; namespace = "kube-system"; labels = dnsLabels; };
+      spec = {
+        clusterIP = "10.43.0.10"; # k3s's default --cluster-dns
+        selector = dnsLabels;
+        internalTrafficPolicy = "Local";
+        ports = [
+          { name = "dns"; port = 53; protocol = "UDP"; }
+          { name = "dns-tcp"; port = 53; protocol = "TCP"; }
+        ];
+      };
+    }
+  ];
+
   imageRef = "test.local/net:local";
   caddyImageRef = "test.local/caddy:local";
 in
 {
-  inherit imageRef caddyImageRef webAClusterIP services edges;
+  inherit imageRef caddyImageRef webAClusterIP services edges coredns;
+  corednsVersion = pkgs.coredns.version;
 
   # Also the pause image (the entrypoint just sleeps).
   image = pkgs.dockerTools.buildImage {
@@ -225,12 +331,11 @@ in
     config.Entrypoint = [ "/bin/tini" "--" "/bin/sleep" "inf" ];
   };
 
-  # CoreDNS under the name the k3s 1.35 manifest asks for. The full airgap bundle
-  # took over 20 minutes to import on a slow host, and CoreDNS (with our image as
-  # pause) is the only system image this test needs.
+  # k3s's airgap bundle is not used (it took over 20 minutes to import on a slow
+  # host); our own CoreDNS above is the only system image this test needs.
   corednsImage = pkgs.dockerTools.buildImage {
-    name = "docker.io/rancher/mirrored-coredns-coredns";
-    tag = "1.14.1";
+    name = "test.local/coredns";
+    tag = "local";
     copyToRoot = pkgs.buildEnv { name = "coredns-image-env"; paths = [ pkgs.coredns ]; };
     config.Entrypoint = [ "/bin/coredns" ];
   };
@@ -249,6 +354,8 @@ in
     ++ lib.mapAttrsToList deployment services
     ++ lib.mapAttrsToList service services
     ++ caddy
+    ++ [{ apiVersion = "v1"; kind = "Namespace"; metadata.name = "probe"; }]
+    ++ lib.mapAttrsToList deployment probes
   ));
   policies = pkgs.writeText "policies.yaml" (toYAML (basePolicies ++ edgePolicies));
 

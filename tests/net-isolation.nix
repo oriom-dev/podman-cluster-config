@@ -1,15 +1,22 @@
 # Network isolation, stage 0 of the k3s migration (QEMU VMs; needs KVM).
 #
-#   nix build .#checks.x86_64-linux.net-isolation -L
+#   nix build .#vmTests.net-isolation -L
+#
+# Not a flake check on purpose; see tests/net-isolation.md. All keys and tokens
+# here are made up for the test.
 #
 # Two nodes on a Headscale tailnet, shaped like production: `worker` (home-desktop)
 # runs the k3s server, `ingress` (kagoya-vps) runs a k3s agent and the entry point.
-# k3s uses tailscale0 as its only underlay. Checks, in order:
-#  1. the cluster forms over the tailnet; flannel backend and MTU; a 2 MB
-#     cross-node transfer; the Headscale ACL still guards the node ports;
+# k3s uses tailscale0 as its only underlay. Checks, in the order they run:
+#  1. the cluster forms over the tailnet; flannel backend and MTU; our own
+#     CoreDNS runs one replica per node; the Headscale ACL still guards the
+#     node ports, and neither the worker host nor a worker Pod reaches any
+#     port of the ingress host through VXLAN either;
 #  2. default-deny NetworkPolicies (built-in kube-router controller) with
 #     explicit edges generated from one declaration; Services by name, without
-#     caring which node a Pod is on; the source Pod IP is preserved;
+#     caring which node a Pod is on; the source Pod IP is preserved; a denial
+#     is the policy's REJECT, and the receiving side denies on its own;
+#     a 2 MB cross-node transfer;
 #  3. Caddy runs as a Pod on ingress (hostPort 80) and reaches only the
 #     Services that have an edge from it;
 #  6. a second scheduler (schedulerName, a dummy that binds to a fixed node)
@@ -64,6 +71,10 @@ let
       openFirewall = true;
     };
 
+    # Reachable from the test network only (eth1), never from tailscale0, cni0
+    # or flannel.1: the target the isolation checks aim at.
+    services.openssh = { enable = true; openFirewall = false; };
+
     services.k3s = {
       enable = true;
       package = k3s;
@@ -74,6 +85,7 @@ let
         "--pause-image ${w.imageRef}"
         "--flannel-iface tailscale0"
       ] ++ lib.optionals (role == "server") [
+        "--disable coredns" # ours: tests/lib/net-k3s-workload.nix
         "--disable traefik"
         "--disable servicelb"
         "--disable local-storage"
@@ -81,6 +93,9 @@ let
         "--write-kubeconfig-mode 0600"
         "--tls-san ${ip}"
       ];
+    } // lib.optionalAttrs (role == "server") {
+      # Not "coredns": k3s deletes the manifest of that name when it is disabled.
+      manifests.test-coredns.content = w.coredns;
     } // lib.optionalAttrs (role == "agent") {
       serverAddr = "https://${workerIP}:6443";
     };
@@ -90,6 +105,19 @@ let
     # Keep dhcpcd off the interfaces k3s creates.
     networking.dhcpcd.denyInterfaces = [ "flannel*" "cni*" "veth*" ];
 
+    # The host firewall (INPUT only). Pod traffic is forwarded and never meets
+    # it: Pod to Pod, Service DNAT to a Pod, and hostPort (CNI portmap DNATs in
+    # PREROUTING). What is left for INPUT from the Pod interfaces is
+    #  - cni0: local Pods talking to the host itself. Only the server needs it,
+    #    for Pods reaching the API server (the kubernetes Service DNATs to the
+    #    server's own 6443);
+    #  - flannel.1: Pods and hosts of the other nodes, with their source
+    #    address inside VXLAN. Nothing needs it.
+    # New connections from both are dropped before the per-interface and global
+    # allow rules, so a port opened for everyone (e.g. sshd's openFirewall, or
+    # 80/443) does not become reachable from Pods or from the other node's root
+    # through VXLAN. Replies to connections the host opened (kubelet probes)
+    # are not NEW and pass.
     networking.firewall = {
       enable = true;
       checkReversePath = "loose"; # as in hosts/common
@@ -97,7 +125,14 @@ let
         allowedTCPPorts = [ 10250 9999 ] ++ lib.optionals (role == "server") [ 6443 ];
         allowedUDPPorts = [ 8472 ];
       };
-      trustedInterfaces = [ "cni0" "flannel.1" ];
+      interfaces.eth1.allowedTCPPorts = [ 22 ];
+      # Each -I 1 lands above the previous one, so the server's accept ends up first.
+      extraCommands = ''
+        iptables -w -I nixos-fw 1 -i flannel.1 -m conntrack --ctstate NEW -j nixos-fw-log-refuse
+        iptables -w -I nixos-fw 1 -i cni0 -m conntrack --ctstate NEW -j nixos-fw-log-refuse
+      '' + lib.optionalString (role == "server") ''
+        iptables -w -I nixos-fw 1 -i cni0 -p tcp --dport 6443 -m conntrack --ctstate NEW -j nixos-fw-accept
+      '';
     };
   };
 in
@@ -199,30 +234,48 @@ pkgs.testers.runNixOSTest {
     def kubectl(cmd):
         return worker.succeed(f"kubectl {cmd}")
 
-    def pod(app):
-        return kubectl(f"-n apps get po -l app={app} -o jsonpath='{{.items[0].metadata.name}}'").strip()
+    def pod(app, ns="apps"):
+        return kubectl(f"-n {ns} get po -l app={app} -o jsonpath='{{.items[0].metadata.name}}'").strip()
 
-    def pod_ip(app):
-        return kubectl(f"-n apps get po -l app={app} -o jsonpath='{{.items[0].status.podIP}}'").strip()
+    def pod_ip(app, ns="apps"):
+        return kubectl(f"-n {ns} get po -l app={app} -o jsonpath='{{.items[0].status.podIP}}'").strip()
 
-    def probe(src, dst, port=8000):
-        # Returns (exit status, output). Pods have no stdin, so socat sends EOF at once.
-        return worker.execute(f"kubectl -n apps exec {pod(src)} -- socat -T5 TCP:{dst}:{port},connect-timeout=3 -")
+    def connect(src, dst, port=8000, ns="apps"):
+        # (exit status, stdout and stderr). Pods have no stdin, so socat sends EOF at once.
+        return worker.execute(
+            f"kubectl -n {ns} exec {pod(src, ns)} -- socat -T5 TCP:{dst}:{port},connect-timeout=3 - 2>&1")
 
-    def allowed(src, dst, port=8000):
-        status, out = probe(src, dst, port)
+    def allowed(src, dst, port=8000, ns="apps"):
+        status, out = connect(src, dst, port, ns)
         t.assertEqual(status, 0, f"{src} -> {dst}:{port} should pass: {out}")
         return out.strip().splitlines()[-1]
 
     def denied(src, dst, port=8000):
-        status, out = probe(src, dst, port)
-        t.assertNotEqual(status, 0, f"{src} -> {dst}:{port} should be dropped: {out}")
+        # Only a denial by the policy counts: the name resolves, and the
+        # connection is refused (kube-router REJECTs), not failing for some
+        # other reason such as DNS or a missing Pod.
+        if not dst[0].isdigit():
+            kubectl(f"-n apps exec {pod(src)} -- getent hosts {dst}")
+        status, out = connect(src, dst, port)
+        t.assertNotEqual(status, 0, f"{src} -> {dst}:{port} should be denied: {out}")
+        t.assertIn("Connection refused", out, f"{src} -> {dst}:{port} failed, but not by the policy")
 
-    def get(host, ok=True):
-        cmd = f"curl -s -o /tmp/body -w '%{{http_code}}' --max-time 20 -H 'Host: {host}' http://ingress/"
-        code = headscale.succeed(cmd).strip()
-        body = headscale.succeed("cat /tmp/body").strip()
-        return code, body
+    def blocked(m, cmd, what):
+        # A host-level block: the packet is dropped (no answer at all), not
+        # refused by a closed port. Each target is shown open by a control.
+        status, out = m.execute(f"{cmd} 2>&1")
+        print(f"NETK3S-HOSTPORT {what}: status={status} {out.strip().splitlines()[-1:]}")
+        t.assertNotEqual(status, 0, f"{what} should be blocked: {out}")
+        # socat reports its own connect-timeout as "Operation now in progress".
+        t.assertRegex(out, "timed out|Operation now in progress", f"{what} must be dropped: {out}")
+        t.assertNotIn("Connection refused", out)
+
+    def get(host):
+        # ("000", "") when curl gets no HTTP answer at all.
+        status, code = headscale.execute(
+            f"curl -s -o /tmp/body -w '%{{http_code}}' --max-time 20 -H 'Host: {host}' http://ingress/")
+        body = headscale.execute("cat /tmp/body")[1].strip() if status == 0 else ""
+        return (code.strip() if status == 0 else "000"), body
 
     def ingress_mem(label):
         cur = ingress.succeed("systemctl show k3s -p MemoryCurrent --value").strip()
@@ -259,14 +312,23 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(public_ip, "${ingressIP}")
         t.assertEqual(ts_mtu, "1280")
         t.assertEqual(fl_mtu, "1230")
-        kubectl("wait --for=condition=Available -n kube-system deploy/coredns --timeout=900s")
-        print("NETK3S-COREDNS on " + kubectl("-n kube-system get po -l k8s-app=kube-dns -o jsonpath='{.items[*].spec.nodeName}'"))
+        # Our CoreDNS (${w.corednsVersion}): one replica on each node.
+        worker.wait_until_succeeds(
+            "[ \"$(kubectl -n kube-system get deploy coredns -o jsonpath='{.status.readyReplicas}')\" = 2 ]", timeout=900)
+        dns_nodes = kubectl("-n kube-system get po -l k8s-app=kube-dns -o jsonpath='{.items[*].spec.nodeName}'").split()
+        print(f"NETK3S-COREDNS ${w.corednsVersion} on {dns_nodes}")
+        t.assertEqual(sorted(dns_nodes), ["ingress", "worker"])
 
     with subtest("(1) the Headscale ACL still guards node ports"):
-        ingress.succeed("systemd-run --unit=probe9999 socat TCP4-LISTEN:9999,bind=${ingressIP},fork SYSTEM:'echo open'")
+        # On every address; the node firewall opens 9999 on tailscale0.
+        ingress.succeed("systemd-run --unit=probe9999 socat TCP4-LISTEN:9999,fork,reuseaddr SYSTEM:'echo open'")
         ingress.wait_for_open_port(9999, addr="${ingressIP}")
-        worker.fail("socat -T3 TCP:${ingressIP}:9999,connect-timeout=3 -")
-        worker.fail("socat -T3 TCP:${ingressIP}:22,connect-timeout=3 -")
+        ingress.wait_for_unit("sshd")
+        # Controls: sshd answers on the test network, and 9999 from the host itself.
+        headscale.succeed("timeout 5 bash -c 'exec 3<>/dev/tcp/ingress/22; head -c 7 <&3' | grep -q SSH-2.0")
+        ingress.succeed("timeout 5 bash -c '</dev/tcp/${ingressIP}/9999'")
+        for port in [9999, 22, 10250]:
+            blocked(worker, f"socat -T3 TCP:${ingressIP}:{port},connect-timeout=3 -", f"worker host -> ${ingressIP}:{port}")
 
     with subtest("(2) workloads come up; without policies every path is open"):
         worker.wait_until_succeeds("kubectl get serviceaccount default", timeout=120)
@@ -282,9 +344,32 @@ pkgs.testers.runNixOSTest {
         for app in ["web-a", "api-b", "db-c", "other-d"]:
             for name in ["web-a", "api-b", "db-c", "other-d"]:
                 worker.wait_until_succeeds(f"kubectl -n apps exec {pod(app)} -- getent hosts {name}", timeout=300)
-        # Control for the denials below: the same paths work before the policies.
+        # Controls for the denials below: the same paths work before the policies.
         allowed("other-d", "db-c")
         allowed("web-a", "db-c")
+        allowed("db-c", "api-b")
+        allowed("api-b", "web-a")
+        for host in ["a.test", "a-ip.test", "b.test", "c.test", "d.test"]:
+            headscale.wait_until_succeeds(
+                f"curl -sf -o /dev/null --max-time 10 -H 'Host: {host}' http://ingress/", timeout=300)
+        print("NETK3S-CADDY before policies: all five hosts 200")
+
+    with subtest("(1) no port of the ingress host is reachable from the worker through VXLAN"):
+        # Pods and the host of the worker can send to ingress's flannel.1 and
+        # cni0 addresses inside VXLAN, where the ACL sees only 8472/udp.
+        fl_ip = ingress.succeed("ip -4 -o addr show flannel.1 | awk '{print $4}' | cut -d/ -f1").strip()
+        cni_ip = ingress.succeed("ip -4 -o addr show cni0 | awk '{print $4}' | cut -d/ -f1").strip()
+        print(f"NETK3S-HOSTPORT ingress flannel.1={fl_ip} cni0={cni_ip}")
+        targets = [(a, p) for a in ["${ingressIP}", fl_ip, cni_ip] for p in [9999, 22, 10250]]
+        # Controls: every target is open from the ingress host itself, and the
+        # policy-free probe namespace reaches a Pod on ingress across nodes.
+        for addr, port in targets:
+            ingress.succeed(f"timeout 5 bash -c '</dev/tcp/{addr}/{port}'")
+        allowed("probe-w", pod_ip("probe-i", "probe"), ns="probe")
+        for addr, port in targets:
+            blocked(worker, f"socat -T3 TCP:{addr}:{port},connect-timeout=3 -", f"worker host -> {addr}:{port}")
+            blocked(worker, f"kubectl -n probe exec {pod('probe-w', 'probe')} -- socat -T3 TCP:{addr}:{port},connect-timeout=3 -",
+                    f"worker Pod -> {addr}:{port}")
 
     with subtest("(2) default deny, explicit edges only, Services by name"):
         kubectl("apply -f ${w.policies}")
@@ -296,11 +381,11 @@ pkgs.testers.runNixOSTest {
         # ingress -> worker by Service name; the server sees the client Pod's own address.
         line = allowed("web-a", "api-b")
         print(f"NETK3S-EDGE web-a -> api-b: {line}")
-        t.assertIn(" worker from " + a_ip, line)
+        t.assertEqual(line.split()[1:], ["worker", "from", a_ip])
         # worker -> ingress, a service-level edge (no node-level ban any more).
         line = allowed("api-b", "db-c")
         print(f"NETK3S-EDGE api-b -> db-c: {line}")
-        t.assertIn(" ingress from " + b_ip, line)
+        t.assertEqual(line.split()[1:], ["ingress", "from", b_ip])
         # Full name works the same.
         allowed("web-a", "api-b.apps.svc.cluster.local")
         # 2 MB through VXLAN over WireGuard (MTU).
@@ -317,15 +402,30 @@ pkgs.testers.runNixOSTest {
         # Names still resolve (cluster DNS is not the access control).
         kubectl(f"-n apps exec {pod('other-d')} -- getent hosts api-b.apps.svc.cluster.local")
 
+        # The receiving side denies on its own: let other-d send anywhere, and
+        # api-b's ingress policy still refuses it.
+        worker.succeed("kubectl apply -f - <<'EOF'\n"
+                       '{"apiVersion":"networking.k8s.io/v1","kind":"NetworkPolicy",'
+                       '"metadata":{"name":"tmp-other-d-egress-any","namespace":"apps"},'
+                       '"spec":{"podSelector":{"matchLabels":{"app":"other-d"}},"policyTypes":["Egress"],"egress":[{}]}}\n'
+                       "EOF")
+        # Control: the new egress is in effect (a policy-free Pod on ingress answers).
+        probe_i_ip = pod_ip("probe-i", "probe")
+        worker.wait_until_succeeds(
+            f"kubectl -n apps exec {pod('other-d')} -- socat -T3 TCP:{probe_i_ip}:8000,connect-timeout=2 -", timeout=120)
+        denied("other-d", "api-b")   # same node
+        denied("other-d", "db-c")    # cross node
+        kubectl("-n apps delete networkpolicy tmp-other-d-egress-any")
+
     with subtest("(3) Caddy on ingress publishes only what it has an edge to"):
         code, body = get("a.test")
         t.assertEqual(code, "200", body)
-        t.assertIn(" ingress from ", body)
+        t.assertEqual(body.split()[1:3], ["ingress", "from"], body)
         code, body = get("a-ip.test")
         t.assertEqual(code, "200", body)
         code, body = get("b.test")
         t.assertEqual(code, "200", body)
-        t.assertIn(" worker from " + pod_ip("caddy"), body)
+        t.assertEqual(body.split()[1:], ["worker", "from", pod_ip("caddy")], body)
         for host in ["c.test", "d.test"]:
             code, body = get(host)
             print(f"NETK3S-CADDY {host}: {code}")
@@ -362,15 +462,24 @@ pkgs.testers.runNixOSTest {
         time.sleep(45)
         results = {h: get(h)[0] for h in ["a.test", "a-ip.test", "b.test"]}
         print(f"NETK3S-SERVER-GONE {results}")
-        # Without cluster DNS (CoreDNS ran on the server), only the fixed ClusterIP
-        # is guaranteed; see the report.
+        # Names still resolve on ingress: its own CoreDNS replica answers from
+        # what it last synced. b.test's upstream is on the dead node.
+        t.assertEqual(results["a.test"], "200")
         t.assertEqual(results["a-ip.test"], "200")
+        t.assertEqual(results["b.test"], "502")
         running = ingress.succeed("k3s crictl ps -q | wc -l").strip()
         print(f"NETK3S-SERVER-GONE containers still running on ingress: {running}")
         # Policies stay enforced on the agent without the server: web-a still
         # cannot open db-c (Pod IP, so DNS plays no part).
-        sandbox = ingress.succeed("k3s crictl pods --label app=web-a -q").strip()
-        web_a = ingress.succeed(f"k3s crictl ps --pod {sandbox} -q").strip()
-        ingress.fail(f"k3s crictl exec {web_a} socat -T3 TCP:{db_c_ip}:8000,connect-timeout=3 -")
+        sandboxes = ingress.succeed("k3s crictl pods --label app=web-a --state ready -q").split()
+        t.assertEqual(len(sandboxes), 1, sandboxes)
+        containers = ingress.succeed(f"k3s crictl ps --pod {sandboxes[0]} -q").split()
+        t.assertEqual(len(containers), 1, containers)
+        web_a = containers[0]
+        ingress.succeed(f"k3s crictl exec {web_a} socat -V")  # control: exec works
+        status, out = ingress.execute(f"k3s crictl exec {web_a} socat -T3 TCP:{db_c_ip}:8000,connect-timeout=3 - 2>&1")
+        print(f"NETK3S-SERVER-GONE web-a -> db-c: status={status} {out.strip().splitlines()[-1:]}")
+        t.assertNotEqual(status, 0)
+        t.assertIn("Connection refused", out)
   '';
 }
