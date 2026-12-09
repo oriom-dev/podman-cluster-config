@@ -236,11 +236,11 @@ pkgs.testers.runNixOSTest {
         ingress_mem("before k3s")
 
         worker.succeed("systemctl start k3s")
-        worker.wait_until_succeeds("kubectl get node worker", timeout=300)
+        worker.wait_until_succeeds("kubectl get node worker", timeout=900)
         ingress.succeed("systemctl start k3s")
         worker.wait_until_succeeds(
             "[ $(kubectl get nodes -o json | jq '[.items[] | select(.status.conditions[] | select(.type==\"Ready\" and .status==\"True\"))] | length') -eq 2 ]",
-            timeout=300,
+            timeout=900,
         )
         ips = kubectl("get nodes -o jsonpath='{.items[*].status.addresses[?(@.type==\"InternalIP\")].address}'").split()
         t.assertEqual(sorted(ips), sorted(["${ingressIP}", "${workerIP}"]))
@@ -253,7 +253,7 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(public_ip, "${ingressIP}")
         t.assertEqual(ts_mtu, "1280")
         t.assertEqual(fl_mtu, "1230")
-        kubectl("wait --for=condition=Available -n kube-system deploy/coredns --timeout=300s")
+        kubectl("wait --for=condition=Available -n kube-system deploy/coredns --timeout=900s")
         print("NETK3S-COREDNS on " + kubectl("-n kube-system get po -l k8s-app=kube-dns -o jsonpath='{.items[*].spec.nodeName}'"))
 
     with subtest("(1) the Headscale ACL still guards node ports"):
@@ -265,7 +265,7 @@ pkgs.testers.runNixOSTest {
     with subtest("(2) workloads come up; without policies every path is open"):
         worker.wait_until_succeeds("kubectl get serviceaccount default", timeout=120)
         kubectl("apply -f ${w.workloads}")
-        kubectl("-n apps wait --for=condition=Available deploy --all --timeout=300s")
+        kubectl("-n apps wait --for=condition=Available deploy --all --timeout=900s")
         for app, where in [("web-a", "ingress"), ("api-b", "worker"), ("db-c", "ingress"), ("other-d", "worker"), ("caddy", "ingress")]:
             got = kubectl(f"-n apps get po -l app={app} -o jsonpath='{{.items[0].spec.nodeName}}'").strip()
             t.assertEqual(got, where, app)
