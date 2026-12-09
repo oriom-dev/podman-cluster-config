@@ -1,20 +1,16 @@
 { system }:
 let
-  # Node.js 24 from the newest nixos-unstable that Hydra has cached (checked 2026-11-07).
-  #
-  # SECURITY GAP: CVE-2026-111497 is fixed in 24.22.1, which is not in any nixpkgs
-  # branch yet (nixos-unstable, -small and master are at 24.21.0). The previous pin to
-  # an unmerged backport (62ef8c83, 24.22.1) had no binary cache and took over an hour
-  # to compile, so this temporarily accepts 24.21.0. When nixos-unstable reaches
-  # 24.22.1, point `rev` at it and raise `requiredVersion` back to "24.22.1".
-  requiredVersion = "24.21.0";
+  # Node.js 24 from the same nixos-unstable revision as flake.lock's nixpkgs
+  # (f13cc22, checked 2026-12-10), which ships 24.22.3 and so fixes
+  # CVE-2026-111497 (fixed in 24.22.1). Keep `rev` at a cached revision.
+  requiredVersion = "24.22.1";
   fixedVersion = "24.22.1";
   nixpkgsSource = builtins.fetchTree {
     type = "github";
     owner = "NixOS";
     repo = "nixpkgs";
-    rev = "1d060086d60cb76a40cf37109f979d88a5bd6396";
-    narHash = "sha256-jQp1wKvbwWdLBASTXkSi/VYmDJ5AbBi1WvcMt9HWJC8=";
+    rev = "f13cc2263db2091fb4650f8029eb334455cbde33";
+    narHash = "sha256-MUOpxIfAgUwK21CCfOOVW5fUuVQZp0NF0aIqd5iCPYA=";
   };
   overridePkgs = import nixpkgsSource.outPath { inherit system; };
 in
