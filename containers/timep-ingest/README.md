@@ -9,7 +9,7 @@ and the JMA AMeDAS every 30 s to 10 min, stores the raw data under
 | | |
 |---|---|
 | Host | `kagoya-vps` |
-| Source | flake input `timep`, pinned to a reviewed commit in `flake.nix` (now 58eff60) |
+| Source | flake input `timep`, pinned to a reviewed commit in `flake.nix` (now d61e00b) |
 | Image | built by Nix (`package.nix`: `buildRustPackage` + `dockerTools.buildLayeredImage`), loaded by `imageFile`; no `podman build` on the node |
 | Listening ports | none; nothing published, no Caddy site |
 | Outbound | HTTPS to the 17 hosts in upstream docs §3 (58eff60 added `ckan.odpt.org`, the ODPT static-GTFS catalog, daily at 4:00 with 10 s between requests). No egress filtering on the host, so nothing to change here |
