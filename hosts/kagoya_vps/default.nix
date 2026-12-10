@@ -16,6 +16,7 @@
     ../../containers/mosimo-gov-web
     ../../containers/cluster-dashboard
     ../../containers/oriom-dev
+    ../../containers/timep-ingest
   ];
 
   services.cluster-hello.enable = true;
@@ -30,6 +31,9 @@
   services.cluster-dashboard.tailscale.enable = true;
   # oriom.dev: HTTP/0.9–3 and CoAP (UDP 5683).
   services.oriom-dev.enable = true;
+  # timep data collector: outbound HTTPS only, nothing published. List secrets in
+  # services.timep-ingest.secrets once their values are in its secrets.yaml.
+  services.timep-ingest.enable = true;
   # Temporary: remove after the external connectivity investigation (see its README).
   services.omni-tcp-probe.enable = true;
 

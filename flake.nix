@@ -19,6 +19,14 @@
       flake = false;
     };
 
+    # timep-collector (containers/timep-ingest). Pinned to a reviewed commit in the URL,
+    # not only in flake.lock, so `nix flake update` never pulls unreviewed collector
+    # code; move it only after a review.
+    timep = {
+      url = "gitlab:oriom/timep/f2f5af7ec2824bf1cbbfdeb4239e5e54e3845686";
+      flake = false;
+    };
+
     oriom-dev.url = "github:oriom-dev/oriom-dev";
     oriom-dev.inputs.nixpkgs.follows = "nixpkgs";
   };
@@ -120,6 +128,13 @@
         podman-runtime = import ./tests/podman-runtime.nix {
           pkgs = nixpkgs.legacyPackages.${hostSystem};
           inherit (nixpkgs) lib;
+        };
+        # containers/timep-ingest with and without its secrets (2 QEMU VMs; needs
+        # KVM; about 5 minutes after the collector is built).
+        timep-ingest = import ./tests/timep-ingest.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+          inherit inputs;
         };
       };
 

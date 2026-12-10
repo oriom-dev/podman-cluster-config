@@ -175,7 +175,8 @@
         "nixpkgs": "nixpkgs",
         "nixvim": "nixvim",
         "oriom-dev": "oriom-dev",
-        "sops-nix": "sops-nix"
+        "sops-nix": "sops-nix",
+        "timep": "timep"
       }
     },
     "sops-nix": {
@@ -243,6 +244,23 @@
         "owner": "nix-systems",
         "repo": "default",
         "type": "github"
+      }
+    },
+    "timep": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796836193,
+        "narHash": "sha256-HUubOFqcqR7RGHdL1zwl/C5ZLz179Ski5MTCJgDVJi0=",
+        "owner": "oriom",
+        "repo": "timep",
+        "rev": "f2f5af7ec2824bf1cbbfdeb4239e5e54e3845686",
+        "type": "gitlab"
+      },
+      "original": {
+        "owner": "oriom",
+        "repo": "timep",
+        "rev": "f2f5af7ec2824bf1cbbfdeb4239e5e54e3845686",
+        "type": "gitlab"
       }
     }
   },

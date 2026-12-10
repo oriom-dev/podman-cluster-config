@@ -94,7 +94,10 @@ in
       extraPaths = [
         "/var/lib/headscale/noise_private.key"
         "/var/lib/mosimo-deploy"
-      ];
+      ]
+      # timep raw data, kept forever. Files are written to a temporary name and
+      # renamed, so a live copy is consistent per file.
+      ++ lib.optional (config.services.timep-ingest.enable or false) "/var/lib/timep-ingest";
       timer = { OnCalendar = "*-*-* 03:30:00"; RandomizedDelaySec = "15m"; Persistent = true; };
       prune = [ "--keep-daily 7" "--keep-weekly 4" "--keep-monthly 6" ];
     };

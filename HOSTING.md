@@ -73,6 +73,7 @@ example.oriom.dev {
 
 - レジストリのイメージは **`@sha256:` の digest で固定**します（固定しないと評価が失敗します）。
 - このリポジトリでビルドするイメージは **`lib/local-image.nix`** を使います。ホスト上でビルドし、レジストリは使いません。
+  - ビルドが重いもの（Rust のコンパイルなど）は、Nix でイメージを作り（`dockerTools.buildLayeredImage`）、`imageFile` で読み込みます。システムと一緒に手元でビルドされ、VPS ではビルドしません（例: `containers/timep-ingest`）。
 - `extraOptions` に次を付けます。最小の例は `containers/cluster-hello/default.nix` です。
   - `--memory=<上限>`、`--cpus=<上限>`、`--pids-limit=<上限>`
   - `--cap-drop=ALL`、`--security-opt=no-new-privileges`
