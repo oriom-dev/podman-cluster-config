@@ -52,6 +52,7 @@
 
   # Bound the journal; unbounded growth reached 3.4 GiB on kagoya-vps.
   services.journald.settings.Journal = {
+    Storage = "persistent";
     SystemMaxUse = "1G";
     MaxRetentionSec = "1month";
   };
