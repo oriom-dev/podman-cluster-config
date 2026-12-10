@@ -11,4 +11,15 @@
     plugins = [ "github.com/mholt/caddy-l4@v0.1.0" ];
     hash = "sha256-Hl6ujmnMZAtiUWkJIFxSIko9J21FbB74DAyeNK+M0BE=";
   };
+
+  # Every site: a client must send its request headers within 5 s (slow-header
+  # clients would otherwise hold upstream slots, e.g. timep-app's per-client limit).
+  # No read_body: large uploads to the PDS take longer than any short body timeout.
+  services.caddy.globalConfig = ''
+    servers {
+      timeouts {
+        read_header 5s
+      }
+    }
+  '';
 }
