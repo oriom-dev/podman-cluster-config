@@ -188,7 +188,7 @@ in
       };
 
       virtualisation.oci-containers.containers.cluster-dashboard-ts = {
-        image = "docker.io/tailscale/tailscale:v1.98.10@sha256:cdf5612ded5be1344f1a704b8c5e53496db97376bb533e5e15f141e48bf60cc0";
+        image = "docker.io/tailscale/tailscale:v1.106.4@sha256:f35eb2bb8142b452a8f3bd04b163406200c3a28cb11437b539efdec9bad23a9c";
         dependsOn = [ "cluster-dashboard" ];
         environment = {
           TS_HOSTNAME = cfg.tailscale.hostname;
