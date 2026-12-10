@@ -84,11 +84,14 @@ in
           src = "/var/lib/headscale/db.sqlite";
           dst = "${root}/staging-daily/headscale.sqlite";
         })
-        # pg_dump runs inside the container over the local socket (trust auth).
-        # Mail (containers/mail): a full export, with Stalwart stopped meanwhile.
+        # Mail (containers/mail): a full export, with Stalwart stopped meanwhile. A
+        # failed export does not stop the other backups: the unit stays failed
+        # (systemctl --failed) and the previous complete dump is kept and stored.
         (lib.optionalString (config.services.oriom-mail.enable or false) ''
-          ${config.systemd.package}/bin/systemctl start stalwart-export.service
+          ${config.systemd.package}/bin/systemctl start stalwart-export.service \
+            || echo "WARNING: stalwart-export failed; mail is from the previous dump" >&2
         '')
+        # pg_dump runs inside the container over the local socket (trust auth).
         ''
           ${podman} exec mc-whitelist-db pg_dump -U whitelist_auth -d defaultdb \
             --format=custom > ${root}/staging-daily/mc-whitelist.pgdump

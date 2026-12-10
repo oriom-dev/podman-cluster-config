@@ -46,6 +46,15 @@
   # List secrets in services.oriom-mail.secrets once their values are in
   # containers/mail/secrets.yaml; set directInbound = true when the MX moves here.
   services.oriom-mail.enable = true;
+  services.oriom-mail.sourceAddresses = {
+    ipv4 = "133.18.180.180";
+    ipv6 = "2406:8c00:0:3462:133:18:180:180";
+  };
+  # IPv6 delivery: set true once the IPv6 PTR points to mail.oriom.dev (README).
+  services.oriom-mail.outboundIPv6 = false;
+  # First deploy: together with containers/mail/secrets.yaml and
+  # services.oriom-mail.secrets (README "Secrets"); without them Stalwart runs with
+  # no administrator and no DKIM.
   # Temporary: remove after the external connectivity investigation (see its README).
   services.omni-tcp-probe.enable = true;
 

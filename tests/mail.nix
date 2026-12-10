@@ -6,11 +6,15 @@
 # encrypted at build time with a throwaway age key; the certificate is self-signed
 # (no ACME) and Caddy uses its internal CA. Checks:
 # - only JMAP is reachable through Caddy; management stays on 127.0.0.1:8180;
-# - port 25 accepts only the secret address at in.oriom.dev; oriom.dev recipients
-#   and other in.oriom.dev addresses are refused without authentication;
+# - port 25 accepts only the secret address at in.oriom.dev, and only from the
+#   allowed source addresses; oriom.dev recipients, other in.oriom.dev addresses
+#   and other domains (relay) are refused without authentication;
+# - port 465 refuses unauthenticated senders, and an authenticated account cannot
+#   use another address in MAIL FROM or in the From header;
 # - the ingest and category Sieve scripts: registered category -> Inbox and
 #   Categories/<cat> (one message, two mailboxes), unregistered -> 未登録, forged
-#   X-Oriom-Envelope-To / X-Oriom-Original-To handled, GTUBE -> Junk;
+#   X-Oriom-Envelope-To / X-Oriom-Original-To handled (spam -> Junk is not
+#   checked: no spam rules without Internet);
 # - an authenticated submission on 465 to oriom.dev is queued for its MX, not
 #   delivered locally;
 # - stalwart-export.service writes a dump and starts Stalwart again;
@@ -28,7 +32,8 @@ let
     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa.pem 2> /dev/null
     openssl genpkey -algorithm ed25519 -out ed.pem
     {
-      echo 'mail-admin-secret: test-admin-password'
+      # As the README asks: a SHA-512 crypt hash, not the password.
+      echo "mail-admin-secret: '$(openssl passwd -6 test-admin-password)'"
       echo 'mail-dkim-rsa: |'; sed 's/^/  /' rsa.pem
       echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
     } > plain.yaml
@@ -42,7 +47,7 @@ let
   # JMAP and SMTP helper run inside the VM (Python standard library only).
   helper = pkgs.writeScriptBin "mailtest" ''
     #!${pkgs.python3}/bin/python3
-    import base64, json, smtplib, ssl, sys, urllib.request
+    import base64, json, os, smtplib, ssl, sys, urllib.request
 
     BASE = "http://127.0.0.1:8180"
 
@@ -126,7 +131,11 @@ let
             }
         print(json.dumps(out, ensure_ascii=False))
     elif cmd == "send":
-        # send PORT RCPT SUBJECT [HEADER: VALUE ...]; prints the SMTP outcome
+        # send PORT RCPT SUBJECT [HEADER: VALUE ...]; prints the SMTP outcome.
+        # Environment: MAILTEST_SOURCE (25: connect from and to this address),
+        # MAILTEST_HOST (address to connect to, default 127.0.0.1),
+        # MAILTEST_NOAUTH=1 (465 without login), MAILTEST_FROM (465: MAIL FROM and
+        # From), MAILTEST_HEADER_FROM (465: From header only).
         port, rcpt, subject = int(sys.argv[2]), sys.argv[3], sys.argv[4]
         # A "Body: ..." argument goes into the body (GTUBE is looked for there).
         extra = "".join(h + "\r\n" for h in sys.argv[5:] if not h.startswith("Body: "))
@@ -139,18 +148,28 @@ let
                 ctx = ssl.create_default_context()
                 ctx.check_hostname = False
                 ctx.verify_mode = ssl.CERT_NONE
-                s = smtplib.SMTP_SSL("127.0.0.1", 465, context=ctx, timeout=60)
-                s.login("owner", "owner-password")
-                sender = "owner@oriom.dev"
-                body = body.replace("Sender <sender@example.com>", "Owner <owner@oriom.dev>")
+                s = smtplib.SMTP_SSL(os.environ.get("MAILTEST_HOST", "127.0.0.1"), 465, context=ctx, timeout=60)
+                if not os.environ.get("MAILTEST_NOAUTH"):
+                    s.login("owner", "owner-password")
+                sender = os.environ.get("MAILTEST_FROM", "owner@oriom.dev")
+                hfrom = os.environ.get("MAILTEST_HEADER_FROM", f"Owner <{sender}>")
+                body = body.replace("Sender <sender@example.com>", hfrom)
             else:
-                s = smtplib.SMTP("127.0.0.1", 25, local_hostname="sender.example.com", timeout=60)
+                src = os.environ.get("MAILTEST_SOURCE")
+                s = smtplib.SMTP(src or os.environ.get("MAILTEST_HOST", "127.0.0.1"), 25, local_hostname="sender.example.com",
+                                 timeout=60, source_address=(src, 0) if src else None)
                 sender = "sender@example.com"
             s.sendmail(sender, [rcpt], body.encode())
             s.quit()
             print("accepted")
         except smtplib.SMTPRecipientsRefused as e:
             print("refused", list(e.recipients.values())[0][0])
+        except smtplib.SMTPSenderRefused as e:
+            print("sender-refused", e.smtp_code)
+        except smtplib.SMTPDataError as e:
+            print("data-refused", e.smtp_code)
+        except smtplib.SMTPResponseException as e:
+            print("error", e.smtp_code)
     elif cmd == "queue":
         print(json.dumps(admin("GET", "/api/queue/messages?values=1")))
   '';
@@ -178,6 +197,11 @@ pkgs.testers.runNixOSTest {
         key = "${fixture}/tls-key.pem";
       };
       caddyLocalCerts = true;
+      # The test client connects from 127.0.0.1; eth1's address stands for a
+      # stranger who knows the secret address.
+      ingestSourcePrefixes = [ "127." "::1" ];
+      sourceAddresses = { ipv4 = "127.0.0.1"; ipv6 = "::1"; };
+      outboundIPv6 = true;
     };
 
     # No Internet in the VM: every DNS lookup (SPF, DKIM, DMARC, iprev, DNSBL) would
@@ -224,6 +248,10 @@ pkgs.testers.runNixOSTest {
         print(ss)
         assert "127.0.0.1:8180" in ss
         assert "0.0.0.0:8180" not in ss and "[::]:8180" not in ss and "*:8180" not in ss
+        # SMTP on IPv6 (and IPv4 through the same dual-stack sockets).
+        # Dual-stack sockets show as *:25 (or [::]:25 with v6only).
+        for port in ("25", "465"):
+            assert f"*:{port} " in ss or f"[::]:{port} " in ss, ss
 
     with subtest("accounts and the category script"):
         mail.succeed("mailtest setup")
@@ -243,6 +271,39 @@ pkgs.testers.runNixOSTest {
         assert out.startswith("refused 5"), out
         out = mail.succeed("mailtest send 25 shop.amazon@oriom.dev refused-direct")
         assert out.startswith("refused 5"), out
+
+    with subtest("port 25: no relay, secret address only from allowed sources"):
+        out = mail.succeed("mailtest send 25 someone@example.net relay")
+        assert out.startswith("refused 5"), out
+        ip = mail.succeed("ip -4 -o addr show dev eth1 | awk '{print $4}' | cut -d/ -f1").strip()
+        out = mail.succeed(f"MAILTEST_SOURCE={ip} mailtest send 25 ${ingest} wrong-source")
+        assert out.startswith("refused 5"), out
+
+    with subtest("IPv6: port 25 and 465 over ::1"):
+        out = mail.succeed("MAILTEST_HOST=::1 mailtest send 25 ${ingest} ipv6-in 'X-Oriom-Envelope-To: shop.v6@oriom.dev'")
+        assert out.strip() == "accepted", out
+        out = mail.succeed("MAILTEST_HOST=::1 mailtest send 25 shop.v6@oriom.dev ipv6-refused")
+        assert out.startswith("refused 5"), out
+        import time
+        time.sleep(1.5)
+        out = mail.succeed("MAILTEST_HOST=::1 mailtest send 465 someone@example.net ipv6-submit")
+        assert out.strip() == "accepted", out
+
+    with subtest("port 465: authentication required, own sender only"):
+        # One connection per second or so: Stalwart's inbound "ip" limit is 5/s.
+        import time
+        def send465(env, subject):
+            time.sleep(1.5)
+            return mail.succeed(f"{env} mailtest send 465 someone@example.net {subject}")
+        out = send465("MAILTEST_NOAUTH=1", "noauth")
+        assert out.split()[0] in ("sender-refused", "refused", "error") and out.split()[1].startswith("5"), out
+        for other in ["other@oriom.dev", "x@example.com"]:
+            out = send465(f"MAILTEST_FROM={other}", "spoof-env")
+            assert out.startswith("sender-refused 5"), (other, out)
+        for hdr in ["Bank <x@example.com>", "Other <other@oriom.dev>",
+                    "Owner <owner@oriom.dev>, Bank <x@example.com>"]:
+            out = send465(f"MAILTEST_HEADER_FROM='{hdr}'", "spoof-hdr")
+            assert out.startswith("data-refused 5"), (hdr, out)
 
     with subtest("delivery through the Worker path"):
         cases = [
@@ -304,6 +365,9 @@ pkgs.testers.runNixOSTest {
         q = mail.succeed("mailtest queue")
         print(q)
         assert "shop.amazon@oriom.dev" in q and "someone@example.net" in q, q
+        cfgfile = mail.succeed("systemctl cat stalwart.service | grep -o '/nix/store/[^ ]*stalwart.toml' | head -1").strip()
+        conf = mail.succeed(f"cat {cfgfile}")
+        assert 'ip-lookup = "ipv6_then_ipv4"' in conf and '"::1"' in conf, conf
         assert "outgoing-local" not in json.dumps(json.loads(mail.succeed("mailtest list")))
 
     with subtest("export for restic"):

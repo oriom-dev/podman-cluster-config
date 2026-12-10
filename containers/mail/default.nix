@@ -40,6 +40,17 @@ let
     lib.optional (has "mail-dkim-rsa") "rsa-2026"
     ++ lib.optional (has "mail-dkim-ed25519") "ed25519-2026";
   signList = "[" + lib.concatMapStringsSep ", " (s: "'${s}'") signatures + "]";
+  # DSNs and anything else Stalwart signs on its own (its default names these
+  # signatures rsa-oriom.dev / ed25519-oriom.dev, which do not exist here).
+  ownSign = if signatures == [ ] then "false" else signList;
+
+  # Port 25 for the secret in.oriom.dev address only from these source addresses
+  # (string prefixes of remote_ip; Stalwart's expressions have no CIDR test).
+  ingestSourceMatch = lib.concatMapStringsSep " || "
+    (p: "starts_with(remote_ip, '${p}')") cfg.ingestSourcePrefixes;
+  srcIPs = lib.optional (cfg.sourceAddresses.ipv4 != null) cfg.sourceAddresses.ipv4
+    ++ lib.optional (cfg.outboundIPv6 && cfg.sourceAddresses.ipv6 != null) cfg.sourceAddresses.ipv6;
+  ingestRefused = "rcpt_domain == '${ingestDomain}' && !(${ingestSourceMatch})";
 
   dkimHeaders = [ "From" "To" "Cc" "Date" "Subject" "Message-ID" "Reply-To"
     "In-Reply-To" "References" "MIME-Version" "Content-Type" ];
@@ -60,9 +71,14 @@ let
     "session.data.script" "session.data.script.*"
     "queue.strategy.route" "queue.strategy.route.*"
     "queue.route.oriom-mx.*" "queue.limiter.outbound.*"
+    "queue.connection.oriom.*" "queue.strategy.connection" "queue.strategy.connection.*"
     "sieve.trusted.scripts.*" "sieve.untrusted.scripts.*"
     "signature.*" "auth.dkim.sign" "auth.dkim.sign.*"
-    "report.domain" "resolver.public-suffix" "resolver.public-suffix.*"
+    "report.domain" "report.dsn.*" "report.dkim.*" "report.spf.*" "report.dmarc.*"
+    "report.tls.*" "auth.arc.seal" "auth.arc.seal.*"
+    "queue.limiter.inbound.sender.match" "queue.limiter.inbound.sender.match.*"
+    "queue.limiter.inbound.oriom-ingest.*"
+    "resolver.public-suffix" "resolver.public-suffix.*"
     "resolver.type" "spam-filter.resource" "webadmin.*"
   ];
 in
@@ -102,6 +118,56 @@ in
       type = lib.types.attrsOf lib.types.str;
       default = { rsa = "s2026r"; ed25519 = "s2026e"; };
       description = "DKIM selectors; the DNS records are <selector>._domainkey.oriom.dev.";
+    };
+
+    ingestSourcePrefixes = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      # Cloudflare Email Routing sends from 104.30.0.0/19 and 2405:8100:c000::/38
+      # (the SPF record _spf.mx.cloudflare.net, checked 2026-12-11). IPv4:
+      # 104.30.0.x .. 104.30.31.x exactly. IPv6: text prefixes cannot express /38,
+      # so all of 2405:8100::/32 (Cloudflare's own allocation) is accepted.
+      default = map (n: "104.30.${toString n}.") (lib.range 0 31) ++ [ "2405:8100:" ];
+      description = ''
+        Prefixes of the client address (as text, e.g. "104.30.5.") allowed to send to
+        the secret in.oriom.dev address on port 25. Everyone else is refused at
+        RCPT TO, so a leaked address cannot be used directly.
+      '';
+    };
+
+    sourceAddresses = {
+      ipv4 = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "Source address of outgoing SMTP over IPv4 (must have its PTR).";
+      };
+      ipv6 = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = ''
+          Source address of outgoing SMTP over IPv6. On kagoya-vps only the assigned
+          static address is routed (SLAAC and temporary addresses are dropped by the
+          provider), so it is pinned here.
+        '';
+      };
+    };
+
+    outboundIPv6 = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Deliver over IPv6 when the receiving MX has it (IPv6 first, then IPv4).
+        Leave off until mail.oriom.dev has an AAAA record and the IPv6 address has a
+        PTR to mail.oriom.dev: large providers reject IPv6 mail without one.
+      '';
+    };
+
+    fallbackAdmin = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        The `admin` fallback account from the mail-admin-secret secret. Turn off once
+        a regular administrator account exists in Stalwart's directory (README).
+      '';
     };
 
     httpPort = lib.mkOption {
@@ -176,25 +242,45 @@ in
           http.use-x-forwarded = true;
           http.url = "'https://${hostname}'";
 
-          report.domain = domain;
+          # Outgoing reports stay off: no DMARC/TLS aggregate reports and no
+          # DKIM/SPF/DMARC failure reports to other domains from a new IP (and, at
+          # stage 1.5, every message arrives from Cloudflare, so SPF "fails" would be
+          # reported for every sender). Revisit after stage 2.
+          report = {
+            domain = domain;
+            dsn.sign = ownSign;
+            dkim.send = "false";
+            spf.send = "false";
+            dmarc.send = "false";
+            dmarc.aggregate.send = "never";
+            tls.aggregate.send = "never";
+          };
+          # Received mail is not ARC-sealed (nothing is forwarded on).
+          auth.arc.seal = "false";
 
-          authentication.fallback-admin = lib.mkIf (has "mail-admin-secret") {
+          authentication.fallback-admin = lib.mkIf (has "mail-admin-secret" && cfg.fallbackAdmin) {
             user = "admin";
             secret = cred "mail-admin-secret";
           };
 
           session.rcpt = {
+            # false = not a local recipient: only an authenticated session may use it.
             directory =
-              if cfg.directInbound then "'*'"
-              else ifElse "rcpt_domain == '${domain}'" "false" "'*'";
+              [ { "if" = ingestRefused; "then" = "false"; } ]
+              ++ lib.optional (!cfg.directInbound)
+                { "if" = "rcpt_domain == '${domain}'"; "then" = "false"; }
+              ++ [ { "else" = "'*'"; } ];
             catch-all = cfg.directInbound;
           };
 
-          # The ingest script runs for mail from outside only (not submissions).
-          session.data.script = ifElse "is_empty(authenticated_as)" "'oriom-ingest'" "false";
+          # The ingest script runs for mail from outside; submissions get a check that
+          # the From header is the (account-checked) envelope sender.
+          session.data.script = ifElse "is_empty(authenticated_as)" "'oriom-ingest'" "'oriom-submit'";
 
           sieve.trusted.scripts.oriom-ingest.contents =
             builtins.readFile ./sieve/oriom-ingest.sieve;
+          sieve.trusted.scripts.oriom-submit.contents =
+            builtins.readFile ./sieve/oriom-submit.sieve;
           sieve.untrusted.scripts.oriom-categories.contents =
             builtins.readFile ./sieve/oriom-categories.sieve;
 
@@ -216,19 +302,42 @@ in
               description = "MX delivery route (IPv4 only)";
               limits.mx = 5;
               limits.multihomed = 2;
-              ip-lookup = "ipv4_only";
+              ip-lookup = if cfg.outboundIPv6 then "ipv6_then_ipv4" else "ipv4_only";
             };
+            # Fixed source addresses (and the HELO name) for outgoing connections.
+            connection.oriom = lib.mkIf (srcIPs != [ ]) {
+              source-ips = srcIPs;
+              ehlo-hostname = hostname;
+            };
+            strategy.connection = lib.mkIf (srcIPs != [ ]) "'oriom'";
             # A new sending IP: keep volume low and steady. Excess is postponed, not
             # rejected.
             limiter.outbound = {
+              # Only mail leaving the server; local delivery is not limited.
               per-rcpt-domain = {
                 key = [ "rcpt_domain" ];
                 rate = "20/1h";
+                match = "!is_local_domain('*', rcpt_domain)";
                 enable = true;
               };
               per-sender-domain = {
                 key = [ "sender_domain" ];
                 rate = "200/1d";
+                match = "!is_local_domain('*', rcpt_domain)";
+                enable = true;
+              };
+            };
+            # Inbound (the defaults are written to the database at first start:
+            # "sender" = 25/h per sender domain and recipient, "ip" = 5/s). Mail from
+            # Cloudflare all goes to one recipient and may carry one SRS sender
+            # domain, so it gets its own, larger limit instead of "sender". Excess is
+            # refused with a 4xx (the Worker logs the failure; Gmail has the copy).
+            limiter.inbound = {
+              sender.match = "rcpt_domain != '${ingestDomain}'";
+              oriom-ingest = {
+                key = [ "rcpt" ];
+                rate = "600/1h";
+                match = "rcpt_domain == '${ingestDomain}'";
                 enable = true;
               };
             };
@@ -260,7 +369,7 @@ in
           ];
           auth.dkim.sign =
             if signatures == [ ] then "false"
-            else ifElse "sender_domain == '${domain}'" signList "false";
+            else ifElse "!is_empty(authenticated_as) && sender_domain == '${domain}'" signList "false";
         };
       };
 
@@ -286,18 +395,24 @@ in
       systemd.services.stalwart-export = {
         description = "Stalwart: export all data to /var/lib/stalwart-export";
         path = [ pkgs.coreutils pkgs.util-linux config.systemd.package ];
-        serviceConfig.Type = "oneshot";
+        serviceConfig = {
+          Type = "oneshot";
+          MemoryMax = "512M";
+        };
         script = ''
           set -eu
-          out=/var/lib/stalwart-export/data
-          systemctl stop stalwart.service
+          dir=/var/lib/stalwart-export
           trap 'systemctl start stalwart.service' EXIT
-          install -d -m 0755 /var/lib/stalwart-export
-          rm -rf "$out"
-          install -d -o ${config.services.stalwart.user} -g ${config.services.stalwart.group} -m 0700 "$out"
+          systemctl stop stalwart.service
+          install -d -m 0750 -g ${config.services.stalwart.group} "$dir"
+          rm -rf "$dir/new"
+          install -d -o ${config.services.stalwart.user} -g ${config.services.stalwart.group} -m 0700 "$dir/new"
           runuser -u ${config.services.stalwart.user} -- \
-            ${lib.last config.systemd.services.stalwart.serviceConfig.ExecStart} --export "$out"
-          [ -n "$(ls -A "$out")" ] || { echo "stalwart export is empty" >&2; exit 1; }
+            ${lib.last config.systemd.services.stalwart.serviceConfig.ExecStart} --export "$dir/new"
+          [ -n "$(ls -A "$dir/new")" ] || { echo "stalwart export is empty" >&2; exit 1; }
+          # Replace the previous dump only with a complete one.
+          rm -rf "$dir/data"
+          mv "$dir/new" "$dir/data"
         '';
       };
 
@@ -312,10 +427,6 @@ in
           @jmap path /.well-known/jmap /jmap /jmap/*
           handle @jmap {
             reverse_proxy 127.0.0.1:${toString cfg.httpPort}
-          }
-          handle /.well-known/acme-challenge/* {
-            root * /var/lib/acme/acme-challenge
-            file_server
           }
           handle {
             respond 404
