@@ -7,7 +7,7 @@ statistics the collector (`containers/timep-ingest`) sends it.
 | | |
 |---|---|
 | Host | `kagoya-vps` |
-| Source | flake input `timep`, pinned to a reviewed commit in `flake.nix` (now fe69205; the collector uses the same input; private repository, fetched over SSH with the operator key) |
+| Source | flake input `timep`, pinned to a reviewed commit in `flake.nix` (now 3f641da; the collector uses the same input; private repository, fetched over SSH with the operator key) |
 | Image | built by Nix (`package.nix`: `buildNpmPackage` for the Svelte UI, `buildRustPackage` with the UI embedded, `dockerTools.buildLayeredImage`), loaded by `imageFile`; no `podman build` on the node |
 | Public port | container 8080 (plain HTTP) -> `127.0.0.1:3030` only. Caddy serves `timep.oriom.dev` only with `services.timep-app.public = true` (default off) |
 | Internal port | container 8081 (`POST /internal/ingest`, HMAC), not published. Reachable only on the `timep` Podman network (10.89.200.0/24), where the collector also runs. Caddy never proxies it and answers 404 for `/internal/*` |

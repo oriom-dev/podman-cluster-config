@@ -9,7 +9,7 @@ and the JMA AMeDAS every 30 s to 10 min, stores the raw data under
 | | |
 |---|---|
 | Host | `kagoya-vps` |
-| Source | flake input `timep`, pinned to a reviewed commit in `flake.nix` (now fe69205, shared with containers/timep-app; private repository, fetched over SSH) |
+| Source | flake input `timep`, pinned to a reviewed commit in `flake.nix` (now 3f641da, shared with containers/timep-app; private repository, fetched over SSH) |
 | Image | built by Nix (`package.nix`: `buildRustPackage` + `dockerTools.buildLayeredImage`), loaded by `imageFile`; no `podman build` on the node |
 | Listening ports | none; nothing published, no Caddy site |
 | Network | with timep-app enabled: the `timep` Podman network (`--dns-search=dns.podman`); once `timep-internal-key` is listed in `services.timep-app.secrets` it sends to `http://timep-app:8081/internal/ingest` and `TIMEP_WORKER_URL` is dropped (see containers/timep-app) |

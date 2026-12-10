@@ -25,7 +25,7 @@
     # The repository is private since 2026-12-10, so it is fetched over SSH with the
     # operator's key (the system is built on the operator workstation).
     timep = {
-      url = "git+ssh://git@gitlab.com/oriom/timep?rev=fe692058b3179cc7b1db18485f15a2f28bb06225";
+      url = "git+ssh://git@gitlab.com/oriom/timep?rev=3f641da90be69aee8ffcc5a6c6e5cfd6d3187682";
       flake = false;
     };
 

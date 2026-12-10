@@ -164,7 +164,7 @@ in
           TIMEP_PUBLIC_ORIGIN = "https://timep.oriom.dev";
           TIMEP_TRUSTED_PROXIES = cfg.trustedProxies;
           # Contact shown on the sources page (ODPT terms: the operator, not the
-          # transit companies). Read by timep after fe69205; ignored before.
+          # transit companies), on the sources page (/api/sources).
           TIMEP_CONTACT = "timep@oriom.dev";
         } // lib.optionalAttrs hasKey {
           TIMEP_INTERNAL_KEY_FILE = keyPath;
