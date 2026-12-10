@@ -9,10 +9,10 @@ and the JMA AMeDAS every 30 s to 10 min, stores the raw data under
 | | |
 |---|---|
 | Host | `kagoya-vps` |
-| Source | flake input `timep`, pinned to a reviewed commit in `flake.nix` (now f2f5af7) |
+| Source | flake input `timep`, pinned to a reviewed commit in `flake.nix` (now 58eff60) |
 | Image | built by Nix (`package.nix`: `buildRustPackage` + `dockerTools.buildLayeredImage`), loaded by `imageFile`; no `podman build` on the node |
 | Listening ports | none; nothing published, no Caddy site |
-| Outbound | HTTPS to the 16 hosts in upstream docs §3 |
+| Outbound | HTTPS to the 17 hosts in upstream docs §3 (58eff60 added `ckan.odpt.org`, the ODPT static-GTFS catalog, daily at 4:00 with 10 s between requests). No egress filtering on the host, so nothing to change here |
 | Data | `/var/lib/timep-ingest` -> `/data` (65532:65532, 0750), kept forever, in the restic `daily` job |
 | Limits | `--memory=640m --cpus=1 --pids-limit=64` (measured: ~30–70 MB) |
 | Hardening | uid 65532, `--read-only` (writable: `/data`, `/tmp` tmpfs 16 MB), `--cap-drop=ALL`, `no-new-privileges` |
@@ -67,7 +67,7 @@ podman stats --no-stream timep-ingest
 ls -l /var/lib/timep-ingest
 ```
 
-Between about 1:00 and 5:00 JST there are no trains; f2f5af7 treats that as healthy.
+Outside service hours (from the timetable, else 0:30–5:00 JST) an empty doko-train response counts as success (since f2f5af7). 58eff60 polls all 78 doko-train lines, spread over each minute (about 81 requests/min to doko-train.jp).
 After adding the ODPT key, check `status.json` `hosts` for new redirect targets
 (upstream docs §3).
 

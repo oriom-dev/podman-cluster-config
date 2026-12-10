@@ -23,7 +23,7 @@
     # not only in flake.lock, so `nix flake update` never pulls unreviewed collector
     # code; move it only after a review.
     timep = {
-      url = "gitlab:oriom/timep/f2f5af7ec2824bf1cbbfdeb4239e5e54e3845686";
+      url = "gitlab:oriom/timep/58eff603eccd26ec4b80504f25300cfbe19fc87a";
       flake = false;
     };
 

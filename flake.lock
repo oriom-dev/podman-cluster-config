@@ -249,17 +249,17 @@
     "timep": {
       "flake": false,
       "locked": {
-        "lastModified": 1796836193,
-        "narHash": "sha256-HUubOFqcqR7RGHdL1zwl/C5ZLz179Ski5MTCJgDVJi0=",
+        "lastModified": 1796873099,
+        "narHash": "sha256-bDx4JmSZzfZUOtGH0bMmV5E9s9HQZTy8rAJAjsKDpOc=",
         "owner": "oriom",
         "repo": "timep",
-        "rev": "f2f5af7ec2824bf1cbbfdeb4239e5e54e3845686",
+        "rev": "58eff603eccd26ec4b80504f25300cfbe19fc87a",
         "type": "gitlab"
       },
       "original": {
         "owner": "oriom",
         "repo": "timep",
-        "rev": "f2f5af7ec2824bf1cbbfdeb4239e5e54e3845686",
+        "rev": "58eff603eccd26ec4b80504f25300cfbe19fc87a",
         "type": "gitlab"
       }
     }

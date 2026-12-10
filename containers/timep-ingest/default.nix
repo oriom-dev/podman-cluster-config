@@ -2,7 +2,7 @@
 # (https://gitlab.com/oriom/timep, docs/deploy-cluster.md) and pushes statistics to
 # the timep Worker on Cloudflare.
 #
-# - No listening port and nothing published. Outbound HTTPS only (16 hosts, docs §3).
+# - No listening port and nothing published. Outbound HTTPS only (17 hosts, docs §3).
 # - Data: /var/lib/timep-ingest -> /data, kept forever, backed up by the restic
 #   `daily` job (containers/backup).
 # - Health: `timep-collector health` (exit 0 = healthy). Podman ignores the
