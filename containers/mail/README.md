@@ -34,7 +34,11 @@ self-signed placeholder until it succeeds):
 | `mail.oriom.dev` | A | `133.18.180.180` |
 | `mail.oriom.dev` | AAAA | `2406:8c00:0:3462:133:18:180:180` |
 | PTR of `133.18.180.180` | — | `mail.oriom.dev` (already set) |
-| PTR of `2406:8c00:0:3462:133:18:180:180` | — | `mail.oriom.dev` (KAGOYA control panel). Until it is set, keep `services.oriom-mail.outboundIPv6 = false` (receiving over IPv6 works without it). Check with `dig -x 2406:8c00:0:3462:133:18:180:180 +short`, then set it to `true` and deploy |
+| PTR of `2406:8c00:0:3462:133:18:180:180` | — | `mail.oriom.dev` (KAGOYA control panel; set 2026-12-11). Keep `services.oriom-mail.outboundIPv6 = false` until this PTR and the SPF below are in place (receiving over IPv6 works without them), then set it to `true` and deploy |
+
+The addresses are defined once, in `hosts/kagoya_vps/default.nix` (`publicIPv4`,
+`publicIPv6`), and used there for the interface, the IPv6 source route and
+`services.oriom-mail.sourceAddresses`.
 
 Only the static IPv6 address `2406:8c00:0:3462:133:18:180:180` is routed by the
 provider (checked 2026-12-11: SLAAC and temporary addresses get no replies), so
@@ -47,13 +51,13 @@ Stage 1.5, after the deploy:
 | `in.oriom.dev` | MX 10 | `mail.oriom.dev` |
 | `in.oriom.dev` | TXT | `v=spf1 -all` (nothing is sent from it) |
 | `mail.oriom.dev` | TXT | `v=spf1 a -all` (SPF of the HELO name; `a` covers the A and AAAA records) |
-| `oriom.dev` | TXT | the existing SPF with the VPS added: `v=spf1 ip4:133.18.180.180 ip6:2406:8c00:0:3462:133:18:180:180 include:_spf.mx.cloudflare.net ~all` (one SPF record only; keep what is there now) |
+| `oriom.dev` | TXT | `v=spf1 a:mail.oriom.dev include:_spf.mx.cloudflare.net ~all` (one SPF record only; by name, not IP: `a:mail.oriom.dev` covers its A and AAAA records, so an address change needs no SPF edit) |
 | `s2026r._domainkey.oriom.dev` | TXT | `v=DKIM1; k=rsa; p=<RSA public key>` |
 | `s2026e._domainkey.oriom.dev` | TXT | `v=DKIM1; k=ed25519; p=<Ed25519 public key>` |
 | `_dmarc.oriom.dev` | TXT | `v=DMARC1; p=none; rua=mailto:postmaster@oriom.dev` (raise to `quarantine` after a few weeks of clean reports) |
 
 Stage 2: `oriom.dev` MX 10 `mail.oriom.dev` (remove Cloudflare's MX records and Email
-Routing), SPF without the Cloudflare include.
+Routing), SPF without the Cloudflare include: `v=spf1 a:mail.oriom.dev ~all`.
 
 Public keys: `openssl pkey -in rsa.pem -pubout -outform DER | base64 -w0` (RSA);
 `openssl pkey -in ed.pem -pubout -outform DER | tail -c 32 | base64` (Ed25519, the raw

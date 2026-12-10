@@ -1,4 +1,10 @@
 { ... }:
+let
+  # The VPS's public addresses (A/AAAA and PTR of mail.oriom.dev). Used for the
+  # interface, the IPv6 source route and the mail server's source addresses.
+  publicIPv4 = "133.18.180.180";
+  publicIPv6 = "2406:8c00:0:3462:133:18:180:180";
+in
 {
   imports = [
     ../common
@@ -47,11 +53,11 @@
   services.oriom-mail.enable = true;
   services.oriom-mail.secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" ];
   services.oriom-mail.sourceAddresses = {
-    ipv4 = "133.18.180.180";
-    ipv6 = "2406:8c00:0:3462:133:18:180:180";
+    ipv4 = publicIPv4;
+    ipv6 = publicIPv6;
   };
-  # IPv6 delivery: set true once the IPv6 PTR points to mail.oriom.dev and the SPF of
-  # oriom.dev lists the IPv6 address (README).
+  # IPv6 delivery: set true once the SPF of oriom.dev includes a:mail.oriom.dev (the
+  # IPv6 PTR is set; README).
   services.oriom-mail.outboundIPv6 = false;
   # Temporary: remove after the external connectivity investigation (see its README).
   services.omni-tcp-probe.enable = true;
@@ -62,17 +68,17 @@
     hostName = "kagoya-vps";
     useDHCP = false;
     interfaces.enp3s0.ipv4.addresses = [
-      { address = "133.18.180.180"; prefixLength = 23; }
+      { address = publicIPv4; prefixLength = 23; }
       { address = "10.150.11.1"; prefixLength = 24; }
     ];
     interfaces.enp3s0.ipv6.addresses = [
-      { address = "2406:8c00:0:3462:133:18:180:180"; prefixLength = 64; }
+      { address = publicIPv6; prefixLength = 64; }
     ];
     defaultGateway = "133.18.180.1";
     defaultGateway6 = {
       address = "2406:8c00:0:3462::1";
       interface = "enp3s0";
-      source = "2406:8c00:0:3462:133:18:180:180";
+      source = publicIPv6;
     };
     # KAGOYA routes only the assigned static IPv6 address. SLAAC and temporary
     # (privacy) addresses get no replies, but the kernel chose them as source, so
