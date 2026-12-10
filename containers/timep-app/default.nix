@@ -163,6 +163,9 @@ in
           TIMEP_DATA_DIR = dataDir;
           TIMEP_PUBLIC_ORIGIN = "https://timep.oriom.dev";
           TIMEP_TRUSTED_PROXIES = cfg.trustedProxies;
+          # Contact shown on the sources page (ODPT terms: the operator, not the
+          # transit companies). Read by timep after fe69205; ignored before.
+          TIMEP_CONTACT = "timep@oriom.dev";
         } // lib.optionalAttrs hasKey {
           TIMEP_INTERNAL_KEY_FILE = keyPath;
         };
@@ -183,6 +186,10 @@ in
       # Route index, daily at 4:30 JST (after the collector's static-GTFS check at
       # 4:00). A one-off container from the same image with no network; it reads the
       # collector's data and the timetable directory read-only.
+      # Like modules/nix-generation-gc.nix, a failed run never leaves the unit
+      # failed (that would stop the next deployment's `systemctl --failed` check):
+      # the app keeps the previous index, and the problem goes to the journal at
+      # warning (exit 1: not switched) or error (anything else) priority.
       systemd.services.timep-build-network = {
         description = "timep: build the route index (timep-app build-network)";
         after = [ "podman-timep-app.service" ];
@@ -191,15 +198,24 @@ in
           TimeoutStartSec = "30min";
         };
         script = ''
-          ${podman} image exists ${image} || ${podman} load -i ${built.image}
-          ${podman} rm -f --ignore timep-build-network
-          exec ${podman} run --rm --name timep-build-network --network=none \
-            ${lib.escapeShellArgs hardening} \
-            --memory=256m --cpus=1 --pids-limit=64 \
-            -v ${dataDir}:${dataDir} \
-            ${lib.optionalString ingestEnabled "-v ${ingestDir}:${ingestDir}:ro"} \
-            -v ${dataDir}/timetable:${dataDir}/timetable:ro \
-            ${image} build-network
+          rc=0
+          { ${podman} image exists ${image} || ${podman} load -i ${built.image}; } || rc=$?
+          ${podman} rm -f --ignore timep-build-network || true
+          if [ "$rc" -eq 0 ]; then
+            ${podman} run --rm --name timep-build-network --network=none \
+              ${lib.escapeShellArgs hardening} \
+              --memory=256m --cpus=1 --pids-limit=64 \
+              -v ${dataDir}:${dataDir} \
+              ${lib.optionalString ingestEnabled "-v ${ingestDir}:${ingestDir}:ro"} \
+              -v ${dataDir}/timetable:${dataDir}/timetable:ro \
+              ${image} build-network || rc=$?
+          fi
+          case "$rc" in
+            0) ;;
+            1) printf '<4>warning: build-network did not switch the route index (exit 1); the app keeps the previous one\n' ;;
+            *) printf '<3>error: build-network failed (exit %s); the app keeps the previous index\n' "$rc" ;;
+          esac
+          exit 0
         '';
       };
       systemd.timers.timep-build-network = {
@@ -211,16 +227,20 @@ in
       };
 
       # Consistent snapshot for restic (VACUUM INTO), daily at 2:30 JST, before the
-      # restic `daily` job (03:30 UTC). Keeps the two newest snapshots.
+      # restic `daily` job (03:30 UTC). Keeps the two newest snapshots. A failure
+      # (e.g. the app is down) is logged at error priority and keeps the older
+      # snapshots, without leaving the unit failed (see timep-build-network).
       systemd.services.timep-backup = {
         description = "timep: snapshot the database into /var/lib/timep/backup";
         after = [ "podman-timep-app.service" ];
-        requisite = [ "podman-timep-app.service" ];
         serviceConfig.Type = "oneshot";
         path = [ pkgs.coreutils pkgs.findutils ];
         script = ''
-          ${podman} exec timep-app ${appBin} backup
-          ls -1t ${dataDir}/backup/timep-*.db | tail -n +3 | xargs -r rm -f --
+          if ${podman} exec timep-app ${appBin} backup; then
+            ls -1t ${dataDir}/backup/timep-*.db | tail -n +3 | xargs -r rm -f --
+          else
+            printf '<3>error: timep-app backup failed (exit %s); older snapshots are kept\n' "$?"
+          fi
         '';
       };
       systemd.timers.timep-backup = {

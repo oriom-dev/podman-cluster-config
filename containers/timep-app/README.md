@@ -35,8 +35,24 @@ start: the app answers 503 on 8081 and the collector keeps statistics in its out
 
 ## Publishing
 
-After the owner's OK: a DNS-only A/AAAA record `timep.oriom.dev` -> kagoya-vps, then
-`services.timep-app.public = true;` and deploy. Caddy gets the certificate by ACME.
+1. On the VPS, check that `TIMEP_TRUSTED_PROXIES` (10.89.200.1) is the address host
+   connections to 127.0.0.1:3030 come from. Open a connection and read its peer inside
+   the app's network namespace; every peer must be `10.89.200.1`:
+
+   ```sh
+   (exec 3<>/dev/tcp/127.0.0.1/3030; sleep 10) &
+   sleep 1
+   sudo nsenter -t "$(sudo podman inspect timep-app --format '{{.State.Pid}}')" -n \
+     ss -tnH state established '( sport = :8080 )'
+   # 0  0  10.89.200.x:8080  10.89.200.1:NNNNN
+   ```
+
+   Anything else (e.g. 127.0.0.1 or the container's own address): do not publish; set
+   `services.timep-app.trustedProxies` to the address seen and deploy again.
+2. After the owner's OK: a DNS-only A/AAAA record `timep.oriom.dev` -> kagoya-vps.
+3. `services.timep-app.public = true;` and deploy. Caddy gets the certificate by ACME.
+   Run step 1 once more with a request through Caddy
+   (`curl -s https://timep.oriom.dev/health`) and the same `ss`.
 
 ## First administrator
 

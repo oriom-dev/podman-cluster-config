@@ -58,6 +58,14 @@ let
     };
   };
 
+  # A client container for the reachability checks (curl and a shell only).
+  probe = pkgs.dockerTools.buildLayeredImage {
+    name = "localhost/probe";
+    tag = "1";
+    contents = [ pkgs.curl pkgs.busybox ];
+    config.Entrypoint = [ "${pkgs.busybox}/bin/sh" ];
+  };
+
   podman = "${pkgs.podman}/bin/podman";
   caddyCurl = "curl -sk --resolve timep.oriom.dev:443:127.0.0.1";
   local = "curl -s -H 'Host: timep.oriom.dev'";
@@ -122,6 +130,7 @@ pkgs.testers.runNixOSTest {
             e = env(m, "timep-app")
             assert "TIMEP_PUBLIC_ORIGIN=https://timep.oriom.dev" in e, e
             assert "TIMEP_TRUSTED_PROXIES=10.89.200.1" in e, e
+            assert "TIMEP_CONTACT=timep@oriom.dev" in e, e
 
         with subtest(f"{m.name}: network and name resolution"):
             for c in ["timep-app", "timep-ingest"]:
@@ -205,6 +214,26 @@ pkgs.testers.runNixOSTest {
             print(rc, out)
             assert out.startswith("HTTP/1."), out
 
+        with subtest(f"{m.name}: containers on other Podman networks reach neither 8080 nor 8081"):
+            # The trust in TIMEP_TRUSTED_PROXIES (the gateway) relies on this: from
+            # another network a connection could otherwise appear from the gateway.
+            m.succeed("${podman} image exists localhost/probe:1 || ${podman} load -i ${probe}")
+            m.succeed("${podman} network exists other || ${podman} network create other")
+            app_ip = inspect(m, "timep-app", "{{(index .NetworkSettings.Networks \"timep\").IPAddress}}")
+            assert app_ip.startswith("10.89.200."), app_ip
+            for net in ["podman", "other"]:
+                for port in [8080, 8081]:
+                    rc, out = m.execute(
+                        f"${podman} run --rm --network={net} localhost/probe:1 -c "
+                        f"'curl -s -m 5 -o /dev/null -w %{{http_code}} http://{app_ip}:{port}/health'")
+                    print(net, port, rc, out)
+                    assert rc != 0 and out.strip() in ("", "000"), (net, port, rc, out)
+            # The probe itself works: it reaches the app from the timep network.
+            out = m.succeed(
+                f"${podman} run --rm --network=timep localhost/probe:1 -c "
+                f"'curl -s -m 5 -o /dev/null -w %{{http_code}} -H \"Host: timep.oriom.dev\" http://{app_ip}:8080/health'")
+            assert out.strip() == "200", out
+
         with subtest(f"{m.name}: backup keeps the two newest snapshots"):
             m.succeed("install -o 65532 -g 65532 -m 0640 /dev/null /var/lib/timep/backup/timep-2026-01-01.db")
             m.succeed("install -o 65532 -g 65532 -m 0640 /dev/null /var/lib/timep/backup/timep-2026-01-02.db")
@@ -221,13 +250,25 @@ pkgs.testers.runNixOSTest {
         with subtest(f"{m.name}: build-network runs as a one-off container"):
             m.succeed("systemctl list-timers --all | grep -F timep-build-network.timer")
             m.succeed("systemctl list-timers --all | grep -F timep-backup.timer")
-            m.execute("systemctl start timep-build-network.service")
-            status = m.succeed("systemctl show -P ExecMainStatus timep-build-network.service").strip()
+            # No data in the VM: build-network exits 1 ("no trips"). That is a
+            # journal warning, and the unit must not be left failed (it would stop
+            # the next deployment's `systemctl --failed` check).
+            m.succeed("systemctl start timep-build-network.service")
             print(m.succeed("journalctl -u timep-build-network -o cat"))
-            # 0: switched, 1: refused or nothing to read (no data in the VM). 125+ would
-            # be Podman failing to run the container.
-            assert status in ("0", "1"), status
+            m.fail("systemctl is-failed --quiet timep-build-network.service")
+            m.succeed("journalctl -u timep-build-network -p warning -o cat "
+                      "| grep -F 'warning: build-network did not switch the route index (exit 1)'")
+            m.fail("journalctl -u timep-build-network -p err -o cat | grep -F 'error:'")
             m.fail("${podman} container exists timep-build-network")
+
+        with subtest(f"{m.name}: a failed backup does not leave the unit failed"):
+            m.succeed("systemctl stop podman-timep-app.service")
+            m.succeed("systemctl start timep-backup.service")
+            m.fail("systemctl is-failed --quiet timep-backup.service")
+            m.succeed("journalctl -u timep-backup -p err -o cat | grep -F 'error: timep-app backup failed'")
+            assert len(m.succeed("ls /var/lib/timep/backup").split()) == 2
+            m.succeed("systemctl start podman-timep-app.service")
+            m.wait_until_succeeds(f"{LOCAL} -f http://127.0.0.1:3030/health", timeout=120)
 
     with subtest("bare: no key -> the app warns that 8081 answers 503, the collector is as before"):
         bare.succeed("journalctl -u podman-timep-app -o cat | grep -F 'TIMEP_INTERNAL_KEY_FILE が無い'")
