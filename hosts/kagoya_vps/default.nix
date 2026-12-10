@@ -74,7 +74,13 @@
     defaultGateway6 = {
       address = "2406:8c00:0:3462::1";
       interface = "enp3s0";
+      source = "2406:8c00:0:3462:133:18:180:180";
     };
+    # KAGOYA routes only the assigned static IPv6 address. SLAAC and temporary
+    # (privacy) addresses get no replies, but the kernel chose them as source, so
+    # outgoing IPv6 failed (checked 2026-12-11: ping/curl -6 time out; the same with
+    # -I <static address> works). Keep the static address as the only global one.
+    tempAddresses = "disabled";
     nameservers = [ "1.1.1.1" "1.0.0.1" ];
     firewall = {
       allowedTCPPorts = [ 22 80 443 ];
@@ -85,6 +91,11 @@
   # 2.9 GiB RAM and no swap: compressed swap absorbs build and restart spikes
   # instead of invoking the OOM killer on a stateful service.
   zramSwap.enable = true;
+
+  # No SLAAC address on enp3s0 (see networking above); router advertisements are
+  # still accepted for the on-link route. Existing SLAAC/temporary addresses go
+  # away at the next reboot (or `ip -6 addr flush dev enp3s0 mngtmpaddr`).
+  boot.kernel.sysctl."net.ipv6.conf.enp3s0.autoconf" = 0;
 
   boot.loader = {
     systemd-boot.enable = true;
