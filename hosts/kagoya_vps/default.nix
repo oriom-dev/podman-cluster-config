@@ -18,6 +18,7 @@
     ../../containers/oriom-dev
     ../../containers/timep-ingest
     ../../containers/timep-app
+    ../../containers/mail
   ];
 
   services.cluster-hello.enable = true;
@@ -40,6 +41,11 @@
   # services.timep-app.secrets = [ "timep-internal-key" ] once it is in its secrets.yaml.
   services.timep-app.enable = true;
   services.timep-app.public = false;
+  # Mail (Stalwart), stage 1.5: sends for oriom.dev, receives only what the Cloudflare
+  # Email Worker forwards to in.oriom.dev. Opens 25 and 465 (owner's OK, 2026-12-11).
+  # List secrets in services.oriom-mail.secrets once their values are in
+  # containers/mail/secrets.yaml; set directInbound = true when the MX moves here.
+  services.oriom-mail.enable = true;
   # Temporary: remove after the external connectivity investigation (see its README).
   services.omni-tcp-probe.enable = true;
 

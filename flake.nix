@@ -142,6 +142,14 @@
           inherit (nixpkgs) lib;
           inherit inputs;
         };
+        # containers/mail (Stalwart) at stage 1.5 behind Caddy: SMTP acceptance,
+        # the category Sieve scripts, submission, export (1 QEMU VM; needs KVM;
+        # a few minutes).
+        mail = import ./tests/mail.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+          inherit inputs;
+        };
       };
 
       # `nix flake check` evaluates and builds every host system closure.

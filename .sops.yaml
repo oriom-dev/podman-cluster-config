@@ -20,7 +20,7 @@ keys:
 
 
 creation_rules:
-  - path_regex: (^|/)containers/(backup|cluster-dashboard|happyview|jpost-api|mc-whitelist-auth|mc-whitelist-db|oriom-dev|timep-app|timep-ingest)/secrets\.yaml$
+  - path_regex: (^|/)containers/(backup|cluster-dashboard|happyview|jpost-api|mail|mc-whitelist-auth|mc-whitelist-db|oriom-dev|timep-app|timep-ingest)/secrets\.yaml$
     key_groups:
       - age:
           - *dell2_nixos
