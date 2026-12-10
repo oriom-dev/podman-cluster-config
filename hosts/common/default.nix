@@ -44,12 +44,6 @@
     };
   };
 
-  # nixpkgs 27.05 made dbus-broker the default D-Bus. Switching it on a running
-  # system is refused by the pre-switch check (switchInhibitors), which would stop
-  # every lib/vps deployment, so keep the classic daemon for now. Moving to
-  # dbus-broker is separate work, done with `boot` and a reboot, not a switch.
-  services.dbus.implementation = "dbus";
-
   # Bound the journal; unbounded growth reached 3.4 GiB on kagoya-vps.
   services.journald.settings.Journal = {
     Storage = "persistent";
