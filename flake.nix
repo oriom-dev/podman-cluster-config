@@ -19,11 +19,11 @@
       flake = false;
     };
 
-    # timep-collector (containers/timep-ingest). Pinned to a reviewed commit in the URL,
-    # not only in flake.lock, so `nix flake update` never pulls unreviewed collector
-    # code; move it only after a review.
+    # timep-collector (containers/timep-ingest) and timep-app (containers/timep-app).
+    # Pinned to a reviewed commit in the URL, not only in flake.lock, so
+    # `nix flake update` never pulls unreviewed code; move it only after a review.
     timep = {
-      url = "gitlab:oriom/timep/d61e00bbaa8d31ba06c06a21d93c569b542da0aa";
+      url = "gitlab:oriom/timep/03c9e96087b207a40be0509963a9e955c181beab";
       flake = false;
     };
 
@@ -132,6 +132,13 @@
         # containers/timep-ingest with and without its secrets (2 QEMU VMs; needs
         # KVM; about 5 minutes after the collector is built).
         timep-ingest = import ./tests/timep-ingest.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+          inherit inputs;
+        };
+        # containers/timep-app with the collector, without and with the internal key,
+        # behind Caddy (2 QEMU VMs; needs KVM).
+        timep-app = import ./tests/timep-app.nix {
           pkgs = nixpkgs.legacyPackages.${hostSystem};
           inherit (nixpkgs) lib;
           inherit inputs;

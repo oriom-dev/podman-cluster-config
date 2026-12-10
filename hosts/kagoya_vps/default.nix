@@ -17,6 +17,7 @@
     ../../containers/cluster-dashboard
     ../../containers/oriom-dev
     ../../containers/timep-ingest
+    ../../containers/timep-app
   ];
 
   services.cluster-hello.enable = true;
@@ -34,6 +35,11 @@
   # timep data collector: outbound HTTPS only, nothing published. List secrets in
   # services.timep-ingest.secrets once their values are in its secrets.yaml.
   services.timep-ingest.enable = true;
+  # timep web app on 127.0.0.1:3030, with the collector on its `timep` network. Set
+  # public = true only after the owner's OK and the timep.oriom.dev DNS record; list
+  # services.timep-app.secrets = [ "timep-internal-key" ] once it is in its secrets.yaml.
+  services.timep-app.enable = true;
+  services.timep-app.public = false;
   # Temporary: remove after the external connectivity investigation (see its README).
   services.omni-tcp-probe.enable = true;
 

@@ -97,7 +97,10 @@ in
       ]
       # timep raw data, kept forever. Files are written to a temporary name and
       # renamed, so a live copy is consistent per file.
-      ++ lib.optional (config.services.timep-ingest.enable or false) "/var/lib/timep-ingest";
+      ++ lib.optional (config.services.timep-ingest.enable or false) "/var/lib/timep-ingest"
+      # timep-app: only the VACUUM INTO snapshots (timep-backup, 2:30 JST), never the
+      # live WAL database; the route index in network/ is rebuilt daily.
+      ++ lib.optional (config.services.timep-app.enable or false) "/var/lib/timep/backup";
       timer = { OnCalendar = "*-*-* 03:30:00"; RandomizedDelaySec = "15m"; Persistent = true; };
       prune = [ "--keep-daily 7" "--keep-weekly 4" "--keep-monthly 6" ];
     };

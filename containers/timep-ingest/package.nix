@@ -11,7 +11,7 @@
 # /etc/group; there is no shell.
 # Root certificates are compiled into the binary (webpki-roots) and the collector uses
 # a fixed JST offset, so no CA bundle or tzdata is needed.
-{ lib, rustPlatform, dockerTools, src }:
+{ lib, rustPlatform, dockerTools, pkg-config, sqlite, src }:
 let
   collector = rustPlatform.buildRustPackage {
     pname = "timep-collector";
@@ -21,6 +21,11 @@ let
     cargoBuildFlags = [ "-p" "timep-collector" ];
     # The crates the collector is made of; their tests need no network.
     cargoTestFlags = [ "-p" "timep-collector" "-p" "timep-ingest" ];
+    # Since d61e00b the collector's tests link timep-app (a dev-dependency), which
+    # uses rusqlite; nixpkgs' cargo setup hook (LIBSQLITE3_SYS_USE_PKG_CONFIG=1) makes
+    # that link against nixpkgs' SQLite. The collector binary itself does not use it.
+    nativeBuildInputs = [ pkg-config ];
+    buildInputs = [ sqlite ];
     meta.mainProgram = "timep-collector";
   };
 in

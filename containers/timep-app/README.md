@@ -1,0 +1,71 @@
+# timep-app
+
+The web app of [timep](https://gitlab.com/oriom/timep) (`crates/timep-app`, upstream
+`docs/design-app.md` §9): passkey login by invitation, route search and the delay
+statistics the collector (`containers/timep-ingest`) sends it.
+
+| | |
+|---|---|
+| Host | `kagoya-vps` |
+| Source | flake input `timep`, pinned to a reviewed commit in `flake.nix` (now 03c9e96; the collector uses the same input) |
+| Image | built by Nix (`package.nix`: `buildNpmPackage` for the Svelte UI, `buildRustPackage` with the UI embedded, `dockerTools.buildLayeredImage`), loaded by `imageFile`; no `podman build` on the node |
+| Public port | container 8080 (plain HTTP) -> `127.0.0.1:3030` only. Caddy serves `timep.oriom.dev` only with `services.timep-app.public = true` (default off) |
+| Internal port | container 8081 (`POST /internal/ingest`, HMAC), not published. Reachable only on the `timep` Podman network (10.89.200.0/24), where the collector also runs. Caddy never proxies it and answers 404 for `/internal/*` |
+| Name resolution | both containers use `--dns-search=dns.podman`, so `timep-app` resolves only inside the network |
+| TIMEP_TRUSTED_PROXIES | `10.89.200.1`, the network gateway: rootful netavark masquerades loopback port forwards to it, so Caddy's connections come from there (checked in `tests/timep-app.nix` with `ss` in the container's namespace) |
+| Data | `/var/lib/timep` (65532, 0750): `timep.db` (WAL), `network/` (route index), `backup/`, `timetable/` (root, 0755, put there by a person; design §9.7) |
+| Backup | `timep-backup.timer` 2:30 JST: `timep-app backup` (VACUUM INTO) into `backup/`, the two newest kept; the restic `daily` job stores `/var/lib/timep/backup` |
+| build-network | `timep-build-network.timer` 4:30 JST: same image, `--network=none`, `--memory=256m --cpus=1 --pids-limit=64`, read-only mounts of `/var/lib/timep-ingest` and `timetable/`. Exit 1 = the new index was not switched in (or nothing to read); a person looks |
+| Limits | app `--memory=512m --cpus=1 --pids-limit=256`; build-network `--memory=256m` (measured peak 73 MB nationwide; raise when data is added) |
+| Hardening | uid 65532, `--read-only` (writable: `/var/lib/timep`, `/tmp` tmpfs 64 MB), `--cap-drop=ALL`, `no-new-privileges`, journald logs |
+| Health | `timep-app health` (exec form; GET /health, which touches the DB; start period 60 s, every 30 s, 3 retries) |
+
+## Secret (owner)
+
+Only `timep-internal-key` (HMAC key of the internal port, 32+ characters, e.g.
+`openssl rand -base64 48`). The same file is mounted read-only into the app and the
+collector at `/run/secrets/timep-internal-key` (owner 65532, 0400). Without it both
+start: the app answers 503 on 8081 and the collector keeps statistics in its outbox.
+
+1. `nix develop -c sops --config .sops.yaml containers/timep-app/secrets.yaml` and add
+   `timep-internal-key: <value>` (`.sops.yaml` already has the rule).
+2. In `hosts/kagoya_vps/default.nix`: `services.timep-app.secrets = [ "timep-internal-key" ];`
+3. Commit both and deploy. The collector then gets `TIMEP_INGEST_URL` and sends its
+   outbox to the app; a changed value restarts both containers.
+
+## Publishing
+
+After the owner's OK: a DNS-only A/AAAA record `timep.oriom.dev` -> kagoya-vps, then
+`services.timep-app.public = true;` and deploy. Caddy gets the certificate by ACME.
+
+## First administrator
+
+Run on the VPS by the owner (the code is shown only once; do not paste it into chats or
+tickets):
+
+```sh
+sudo podman exec timep-app "$(sudo podman inspect timep-app --format '{{index .Config.Entrypoint 0}}')" \
+  admin invite --role admin --note owner
+```
+
+Open the link, enter a display name and register a passkey. It expires in 72 h; list
+with `admin invites`, revoke with `admin revoke-invite <id>`.
+
+## Check
+
+```sh
+systemctl status podman-timep-app podman-timep-network
+podman inspect timep-app --format '{{.State.Health.Status}}'
+curl -s -H 'Host: timep.oriom.dev' http://127.0.0.1:3030/health
+systemctl list-timers timep-build-network timep-backup
+journalctl -u timep-build-network -o cat | tail
+podman stats --no-stream timep-app timep-ingest
+```
+
+## Roll back
+
+- App only: `services.timep-app.enable = false;` and deploy. The collector leaves the
+  `timep` network and goes back to its previous settings; `/var/lib/timep` and its
+  backups stay.
+- Whole system: `./bin/vps-rollback.sh`, or revert the commit and deploy.
+- Restore the database: stop `podman-timep-app`, `sudo restic-daily restore latest --include /var/lib/timep/backup --target /tmp/restore`, copy the newest `timep-<date>.db` to `/var/lib/timep/timep.db` (owner 65532, remove `timep.db-wal` and `-shm`), start it.

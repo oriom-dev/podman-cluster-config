@@ -103,8 +103,11 @@ in
         ];
       environment = {
         TIMEP_DATA_DIR = "/data";
+      } // lib.optionalAttrs (!(config.services.timep-app.enable or false)) {
         # Without the certificate the collector keeps statistics in outbox/ and
-        # sends them once it is configured and restarted.
+        # sends them once it is configured and restarted. With timep-app on this
+        # host, timep.oriom.dev is the app (no Worker): the collector sends to the
+        # app's internal port instead (containers/timep-app).
         TIMEP_WORKER_URL = "https://timep.oriom.dev";
       } // lib.optionalAttrs hasCert {
         TIMEP_CLIENT_CERT_FILE = certPath;

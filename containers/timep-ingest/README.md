@@ -9,9 +9,10 @@ and the JMA AMeDAS every 30 s to 10 min, stores the raw data under
 | | |
 |---|---|
 | Host | `kagoya-vps` |
-| Source | flake input `timep`, pinned to a reviewed commit in `flake.nix` (now d61e00b) |
+| Source | flake input `timep`, pinned to a reviewed commit in `flake.nix` (now 03c9e96, shared with containers/timep-app) |
 | Image | built by Nix (`package.nix`: `buildRustPackage` + `dockerTools.buildLayeredImage`), loaded by `imageFile`; no `podman build` on the node |
 | Listening ports | none; nothing published, no Caddy site |
+| Network | with timep-app enabled: the `timep` Podman network (`--dns-search=dns.podman`); once `timep-internal-key` is listed in `services.timep-app.secrets` it sends to `http://timep-app:8081/internal/ingest` and `TIMEP_WORKER_URL` is dropped (see containers/timep-app) |
 | Outbound | HTTPS to the 17 hosts in upstream docs §3 (58eff60 added `ckan.odpt.org`, the ODPT static-GTFS catalog, daily at 4:00 with 10 s between requests). No egress filtering on the host, so nothing to change here |
 | Data | `/var/lib/timep-ingest` -> `/data` (65532:65532, 0750), kept forever, in the restic `daily` job |
 | Limits | `--memory=640m --cpus=1 --pids-limit=64` (measured: ~30–70 MB) |
