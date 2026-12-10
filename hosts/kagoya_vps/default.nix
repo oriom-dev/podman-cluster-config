@@ -43,18 +43,16 @@
   services.timep-app.public = false;
   # Mail (Stalwart), stage 1.5: sends for oriom.dev, receives only what the Cloudflare
   # Email Worker forwards to in.oriom.dev. Opens 25 and 465 (owner's OK, 2026-12-11).
-  # List secrets in services.oriom-mail.secrets once their values are in
-  # containers/mail/secrets.yaml; set directInbound = true when the MX moves here.
+  # Set directInbound = true when the MX moves here.
   services.oriom-mail.enable = true;
+  services.oriom-mail.secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" ];
   services.oriom-mail.sourceAddresses = {
     ipv4 = "133.18.180.180";
     ipv6 = "2406:8c00:0:3462:133:18:180:180";
   };
-  # IPv6 delivery: set true once the IPv6 PTR points to mail.oriom.dev (README).
+  # IPv6 delivery: set true once the IPv6 PTR points to mail.oriom.dev and the SPF of
+  # oriom.dev lists the IPv6 address (README).
   services.oriom-mail.outboundIPv6 = false;
-  # First deploy: together with containers/mail/secrets.yaml and
-  # services.oriom-mail.secrets (README "Secrets"); without them Stalwart runs with
-  # no administrator and no DKIM.
   # Temporary: remove after the external connectivity investigation (see its README).
   services.omni-tcp-probe.enable = true;
 
