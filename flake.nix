@@ -43,9 +43,6 @@
         system = hostSystem;
         specialArgs = {
           inherit inputs;
-          packageOverrides = {
-            nodejs_24 = import ./package-overrides/nodejs_24.nix { system = hostSystem; };
-          };
         };
         modules = modules ++ [{
           system.configurationRevision = self.rev or self.dirtyRev or null;
