@@ -22,8 +22,10 @@
     # timep-collector (containers/timep-ingest) and timep-app (containers/timep-app).
     # Pinned to a reviewed commit in the URL, not only in flake.lock, so
     # `nix flake update` never pulls unreviewed code; move it only after a review.
+    # The repository is private since 2026-12-10, so it is fetched over SSH with the
+    # operator's key (the system is built on the operator workstation).
     timep = {
-      url = "gitlab:oriom/timep/03c9e96087b207a40be0509963a9e955c181beab";
+      url = "git+ssh://git@gitlab.com/oriom/timep?rev=fe692058b3179cc7b1db18485f15a2f28bb06225";
       flake = false;
     };
 
