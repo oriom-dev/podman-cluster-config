@@ -457,8 +457,16 @@ pkgs.testers.runNixOSTest {
         asset = mail.succeed("grep -o '/_next/static/[^\"]*[.]js' /tmp/index.html | head -1").strip()
         ahdr = mail.succeed(f"${caddyCurl} -D - -o /dev/null https://mail.oriom.dev{asset}").lower()
         assert "cache-control: public, max-age=31536000, immutable" in ahdr, ahdr
-        code = mail.succeed("${caddyCurl} -o /tmp/nf.html -w '%{http_code}' https://mail.oriom.dev/no/such/page").strip()
-        assert code == "404" and "<html" in mail.succeed("cat /tmp/nf.html").lower(), code
+        nf = mail.succeed("${caddyCurl} -D - -o /tmp/nf.html https://mail.oriom.dev/no/such/page").lower()
+        print(nf)
+        assert nf.startswith("http/2 404") and "<html" in mail.succeed("cat /tmp/nf.html").lower(), nf
+        # The error page gets the same headers (CSP frame-ancestors, connect-src, ...).
+        for want in ["content-security-policy: default-src 'self'", "frame-ancestors 'none'",
+                     "strict-transport-security: max-age=31536000", "x-content-type-options: nosniff",
+                     "referrer-policy: no-referrer", "cross-origin-opener-policy: same-origin",
+                     "cache-control: no-cache"]:
+            assert want in nf, (want, nf)
+        assert "\nserver:" not in nf, nf
 
     with subtest("webmail sign-in through Caddy: code, token, refresh, Bearer JMAP"):
         tok = json.loads(mail.succeed("mailtest webmail-signin"))
@@ -470,6 +478,11 @@ pkgs.testers.runNixOSTest {
         assert s["apiUrl"].startswith("https://mail.oriom.dev/"), s
         ref = json.loads(mail.succeed(f"${caddyCurl} -X POST --data-urlencode grant_type=refresh_token --data-urlencode refresh_token={rt} https://mail.oriom.dev/auth/token"))
         assert ref.get("access_token"), ref
+        # Refresh tokens live 1 day, not Stalwart's default 30 (oauth.expiry).
+        # Introspection is not published; ask Stalwart on loopback.
+        intro = json.loads(mail.succeed(f"curl -sS -X POST -H 'Authorization: Bearer {at}' --data-urlencode token={rt} http://127.0.0.1:8180/auth/introspect"))
+        print(intro)
+        assert intro.get("active") and intro["exp"] - intro["iat"] == 86400, intro
         # Downloads are sandboxed when opened directly.
         acc = s["primaryAccounts"]["urn:ietf:params:jmap:mail"]
         up = json.loads(mail.succeed(f"echo '<script>alert(1)</script>' | ${caddyCurl} -X POST -H 'Authorization: Bearer {at}' -H 'Content-Type: text/html' --data-binary @- https://mail.oriom.dev/jmap/upload/{acc}/"))
@@ -477,6 +490,7 @@ pkgs.testers.runNixOSTest {
         dhdr = mail.succeed(f"${caddyCurl} -D - -o /dev/null -H 'Authorization: Bearer {at}' 'https://mail.oriom.dev/jmap/download/{acc}/{blob}/x.html?accept=text/html'").lower()
         print(dhdr)
         assert "content-security-policy: sandbox; default-src 'none'" in dhdr, dhdr
+        assert "content-disposition: attachment" in dhdr, dhdr
         webmail_token = at
 
     with subtest("port 25: no relay, no old in.oriom.dev address, size limit"):

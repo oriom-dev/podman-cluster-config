@@ -332,9 +332,26 @@ keeps them for `reportAnalysis.retention` (default 30 days).
 Headers: the CSP of the webmail README, HSTS, `nosniff`, `Referrer-Policy: no-referrer`,
 COOP and CORP `same-origin`, a `Permissions-Policy`, no `Server`; `/_next/static/*` is
 cached for a year, everything else `no-cache`; `/jmap/download/*` gets
-`Content-Security-Policy: sandbox; default-src 'none'`. Sign-in goes through Stalwart's normal password check (client address from Caddy's
-`X-Forwarded-For`); check once after the deploy that repeated failures are banned
-as for other logins.
+`Content-Security-Policy: sandbox; default-src 'none'` (Stalwart's own
+`Content-Disposition: attachment` stays); the 404 page gets the same CSP header as
+the site. Sign-in goes through Stalwart's normal password check (client address from
+Caddy's `X-Forwarded-For`), so repeated failures are banned as for other logins.
+
+Tokens. Access tokens live 1h, refresh tokens 1 day (`oauth.expiry`, Stalwart's
+default is 30 days); a refresh token renews while the webmail tab is open and dies
+after a day without use. Logging out only forgets the tokens in the browser:
+Stalwart 0.15.5 cannot revoke a single token. If a token may have leaked (a
+lost device, a suspected XSS), change the account password: refresh tokens are
+bound to the password hash, so all of them stop working at once. Access tokens
+are not, and stay valid for at most another hour.
+
+- Own account: sign in to the webadmin (on the tailnet) as that account and use its
+  self-service password change (it asks for the current password and keeps the TOTP
+  and app passwords).
+- As admin, for another account: webadmin → the account under Directory → set a new
+  password. Do not replace the whole `secrets` list through the management API:
+  that also drops the TOTP and app passwords.
+- Check: an old refresh token at `POST /auth/token` now gets `invalid_grant`.
 
 Roll back: set `webmail.enable = false` (the site goes back to JMAP only).
 

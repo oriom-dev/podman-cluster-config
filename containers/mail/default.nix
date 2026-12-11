@@ -40,6 +40,19 @@ let
     chmod -R u+w $out
     cp ${pkgs.writeText "config.json" (builtins.toJSON cfg.webmail.settings)} $out/config.json
   '';
+  # Headers on every response of the webmail host (webmail README, "Response headers").
+  webmailHeaders = ''
+    header {
+      Strict-Transport-Security "max-age=31536000; includeSubDomains"
+      X-Content-Type-Options "nosniff"
+      Referrer-Policy "no-referrer"
+      Cross-Origin-Opener-Policy "same-origin"
+      Cross-Origin-Resource-Policy "same-origin"
+      Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+      -Server
+    }
+  '';
+
   # For the webmail's pages (see the webmail README). img-src https: is for remote
   # images the user allowed; the mail frame's own CSP blocks them until then.
   webmailCsp = lib.concatStringsSep "; " [
@@ -108,6 +121,7 @@ let
     "storage.directory" "enterprise.license-key"
     # This module
     "http.url" "http.url.*" "http.use-x-forwarded"
+    "oauth.expiry.refresh-token" "oauth.expiry.refresh-token-renew"
     "session.rcpt.directory" "session.rcpt.directory.*"
     "session.rcpt.catch-all" "session.rcpt.catch-all.*"
     "session.data.script" "session.data.script.*"
@@ -382,6 +396,18 @@ in
             if ts.enable then ifElse "listener == 'admin'" "'https://${adminHost}'" "'https://${hostname}'"
             else "'https://${hostname}'";
 
+          # OAuth refresh tokens (webmail, webadmin). Stalwart 0.15.5 cannot revoke
+          # one token, and logging out only forgets it in the browser, so a stolen
+          # refresh token works until it expires (default 30d). 1d: the webmail keeps
+          # it per tab (sessionStorage) and renews it while the tab is open, so a
+          # day is never in the way. A token renews once it has less than 12h left;
+          # one unused for a day is dead. Tokens over 1h are bound to the password
+          # hash: changing the password kills every refresh token (README).
+          oauth.expiry = {
+            refresh-token = "1d";
+            refresh-token-renew = "12h";
+          };
+
           # Outgoing reports stay off: no DMARC/TLS aggregate reports and no
           # DKIM/SPF/DMARC failure reports to other domains from a new IP (failure
           # reports would mostly go to forged senders). Revisit once sending is
@@ -644,15 +670,7 @@ in
         extraConfig = ''
           @jmap path /.well-known/jmap /jmap /jmap/*
         '' + lib.optionalString cfg.webmail.enable ''
-          header {
-            Strict-Transport-Security "max-age=31536000; includeSubDomains"
-            X-Content-Type-Options "nosniff"
-            Referrer-Policy "no-referrer"
-            Cross-Origin-Opener-Policy "same-origin"
-            Cross-Origin-Resource-Policy "same-origin"
-            Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
-            -Server
-          }
+          ${webmailHeaders}
           # An attachment opened in a tab must not run script on this origin.
           @download path /jmap/download/*
           handle @download {
@@ -691,8 +709,12 @@ in
             header @mutable Cache-Control "no-cache"
             file_server
           }
+          # Error responses do not get the site's header directives; repeat them.
           handle_errors 404 {
             root * ${webmailSite}
+            ${webmailHeaders}
+            header Content-Security-Policy "${webmailCsp}"
+            header Cache-Control "no-cache"
             rewrite * /404.html
             file_server
           }
