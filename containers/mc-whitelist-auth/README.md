@@ -113,6 +113,10 @@ ssh -L 3004:127.0.0.1:3004 operator@133.18.180.180
 - 団体全体の失効：団体の登録をすべて失効します。全員が認証し直します（確認のため団体 ID を入力）。
 - 招待コードの発行（oriom）：発行した画面に 1 回だけ表示されます（DB にはハッシュだけ）。取り消しもできます。
 
+**失効の効き方**：認可は、ログインとサーバー移動のたびに確かめます。認証サービスだけ（段階 A・B）では、
+遊んでいる最中の人は、次のログインかサーバー移動まで切れません。段階 C の Velocity は接続中のプレイヤーを
+30 秒ごとに確かめ直すので、失効・停止・期限切れから 1 分以内に切れます（`containers/mc-velocity`）。
+
 管理画面は Caddy を通らず、インターネットからは届きません。VPS のほかのアカウントからも
 127.0.0.1 には届くので、管理トークンで守っています。セッションはメモリ上（12 時間、再起動で切れます）です。
 
@@ -128,15 +132,28 @@ ssh -L 3004:127.0.0.1:3004 operator@133.18.180.180
 |---|---|---|---|
 | `mc-whitelist-auth_env`（既存） | `DB_URL=postgresql://whitelist_auth:<パスワード>@mc-whitelist-db.ts.home.arpa:5432/defaultdb?sslmode=disable` | 既存のまま | 起動しない |
 | `mc-auth-authz-token` | Velocity との共有トークン | `openssl rand -hex 32` | 認可 API が 503（Velocity ができるまでは不要） |
-| `mc-auth-admin-token` | 管理画面のトークン | `openssl rand -base64 33` | 管理画面にサインインできない |
+| `mc-auth-admin-token` | 管理画面のトークン | `openssl rand -base64 33` | 管理画面にサインインできない（招待コードを出せない） |
+| `mc-auth-db-password` | アプリ専用の DB ロール `mca_app` のパスワード | `openssl rand -hex 32`（英数字だけ） | スーパーユーザーのまま DB につなぐ |
 | `mc-auth-google-client-secret-tompedia` | tompedia の Google OAuth クライアントシークレット | 下の手順 | Google サインインが「準備中」 |
 
 入れたら、そのキーを `hosts/kagoya_vps/default.nix` の `services.mc-whitelist-auth.secrets` に足します
 （リストにないキーは読みません。リストにあるのに sops にないとビルドが失敗します）。
 
+`mc-auth-db-password` を足すと、起動の前に `mc-whitelist-auth-db-role.service` が DB にスーパーユーザーでない
+ロール `mca_app`（CREATEDB も CREATEROLE もなし）を作り、パスワードを設定し、`mca_` テーブルの持ち主にします。
+アプリは `DB_URL` の接続先はそのままで、ユーザーだけ `mca_app` に替えてつなぎます。アプリが乗っ取られても、
+`COPY ... PROGRAM` や DB 全体には届きません。`DB_URL` のスーパーユーザーは、バックアップ（`pg_dump`）と
+このロールの設定にだけ使います。パスワードを替えるときは sops の値を替えてデプロイするだけです。
+
 既存の `mc-whitelist-auth_env` には、前のアプリ用の `BETTER_AUTH_SECRET`、`BETTER_AUTH_URL`、`PUBLIC_BASE_URL`、
 `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`、`ADMIN_EMAIL_ALLOWLIST`、`AUTHZ_API_TOKEN` が残っているかもしれません。
-新しいアプリは使わないので、`DB_URL` 以外は消してかまいません。
+新しいアプリは使いませんが、コンテナの環境変数には入ってしまいます。`DB_URL` の 1 行だけにしてください：
+
+```sh
+./bin/secret-edit.sh mc-whitelist-auth
+# mc-whitelist-auth_env を次の 1 行だけにする（パスワードは今の値のまま）
+# DB_URL=postgresql://whitelist_auth:<今のパスワード>@mc-whitelist-db.ts.home.arpa:5432/defaultdb?sslmode=disable
+```
 
 ### tompedia の Google OAuth クライアント
 
@@ -148,6 +165,56 @@ ssh -L 3004:127.0.0.1:3004 operator@133.18.180.180
 3. クライアント ID（秘密ではない）を `hosts/common/minecraft.nix` の `tompedia.google.clientId` に書く。
 4. クライアントシークレットを sops の `mc-auth-google-client-secret-tompedia` に入れ、`secrets` に足す。
 5. 共有アカウントやグループ用のアカウント（団体の代表アドレスなど）は `tompedia.google.denyEmails` に書く。
+
+## 最初にやること（オーナー、この順番で）
+
+1. **DNS を直す**：`mc.oriom.dev` の CNAME を `oriom.dev.` に（「DNS」の節）。直すまでページは開けません。
+2. **秘密情報を入れる**：`mc-auth-admin-token` と `mc-auth-db-password` を sops に入れ、
+   `services.mc-whitelist-auth.secrets` に足す。管理トークンがないと招待コードを出せず、oriom の人は誰も登録できません。
+   ついでに `mc-whitelist-auth_env` を `DB_URL` の 1 行にする。
+3. **デプロイする**（`./bin/vps-deploy.sh`）。
+4. **デプロイ直後の確認**（次の節）。
+5. **招待コードを出す**：管理画面で発行し、相手に渡す（7 日、1 回だけ）。
+6. tompedia は、Google のクライアントを作って `clientId` と秘密を入れ、オーナーの OK のあと `publicTenants` に足す。
+7. Velocity（段階 C）の前に `mc-auth-authz-token` を入れる。
+
+## デプロイ直後の確認
+
+```sh
+# ページ（IPv4 と IPv6 の両方）
+curl -4 -sI https://mc.oriom.dev/ | head -1     # HTTP/2 200
+curl -6 -sI https://mc.oriom.dev/ | head -1     # HTTP/2 200
+
+# VPS で：ユニットとヘルス
+systemctl status podman-mc-whitelist-auth mc-whitelist-auth-db-role --no-pager
+journalctl -u podman-mc-whitelist-auth -n 20 --no-pager   # tenants …; trusted proxy …、not configured の一覧
+```
+
+- **ヘルスチェックの記録が進むか**：`podman inspect --format '{{json .State.Health}}' mc-whitelist-auth` を
+  1 分あけて 2 回取り、`Log` の最後の `Start` の時刻が進んでいることを確かめます。VM テストで、手で打った
+  `podman healthcheck run` が返らなかったことがあります。進まないときは `--health-cmd` をやめて、systemd のタイマーから
+  `curl -sf http://127.0.0.1:3003/healthz` で見る形に替えます（コンテナは止まらないので、急ぎではありません）。
+- **Caddy の X-Forwarded-For を信じているか**：起動ログの `trusted proxy <アドレス>` が、
+  `podman inspect --format '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' mc-whitelist-auth` と同じことを確かめます。
+  次に、VPS の上から 61 回続けて開きます（`for i in $(seq 61); do curl -s -o /dev/null -w '%{http_code}\n' --resolve mc.oriom.dev:443:127.0.0.1 https://mc.oriom.dev/; done | sort | uniq -c`）。
+  最後が `429` になったら、すぐに手元の PC から `curl -sI https://mc.oriom.dev/` を開き、`200` なら正しく分かれて数えています。
+  手元も `429` なら、全員が 1 つの枠になっています（ゲートウェイがずれている）。`MCA_TRUSTED_PROXY` で Caddy からの
+  接続元のアドレスを指定してください。
+- **DB のロール**：`podman exec mc-whitelist-db psql -U whitelist_auth -d defaultdb -Atc "SELECT DISTINCT usename FROM pg_stat_activity WHERE datname = 'defaultdb'"` に `mca_app` が出ること。
+
+## バックアップと戻し方
+
+DB は既存の毎晩のバックアップ（`containers/backup`、`pg_dump -d defaultdb`）に入っています（`mca_` テーブルも含みます）。
+restic でローカルに取り、home-desktop にも写します。
+
+```sh
+sudo restic-daily snapshots
+sudo restic-daily restore latest --target /tmp/restore --include /var/lib/backup/staging-daily/mc-whitelist.pgdump
+sudo systemctl stop podman-mc-whitelist-auth
+sudo podman exec -i mc-whitelist-db pg_restore -U whitelist_auth -d defaultdb --clean --if-exists \
+  < /tmp/restore/var/lib/backup/staging-daily/mc-whitelist.pgdump
+sudo systemctl restart mc-whitelist-auth-db-role podman-mc-whitelist-auth   # 持ち主を mca_app に戻してから起動
+```
 
 ## 公開のスイッチ
 
@@ -263,7 +330,17 @@ nix build .#vmTests.mc-whitelist-auth -L
 ## 前のアプリからの移行
 
 - 前のアプリ（Better Auth と HonoX、`src-old/`）と、作りかけの Workers 版（`src/`）は消しました。
-  前のアプリのテーブル（`user`、`session`、`account`、`verification`、`minecraft_*`、`user_domain_grant`、`audit_log`）は
-  2026-12-11 時点で空でした。残してあるので、落ち着いたら消せます。
+  前のアプリのテーブル（`user`、`session`、`account`、`verification`、`minecraft_player_link`、`minecraft_access_challenge`、`user_domain_grant`、`audit_log`）は
+  2026-12-11 時点で空でした。残してあるので、落ち着いたら（ロールバックしないと決めたら）消せます：
+
+  ```sh
+  sudo podman exec -i mc-whitelist-db psql -U whitelist_auth -d defaultdb -v ON_ERROR_STOP=1 <<'SQL'
+  DROP TABLE IF EXISTS user_domain_grant, minecraft_access_challenge, minecraft_player_link,
+    audit_log, verification, account, session, "user" CASCADE;
+  SQL
+  ```
+
+  名前は前のアプリの `schema.pg.hcl` のものです。消す前に `\dt` で確かめてください。
+  消したあとは前の世代へのロールバックができなくなります。
 - Caddy の `/api/v1/*` を 403 にするルールはなくなりました。API はもう公開ポートにありません。
 - ロールバック：前の世代に戻すと、前のアプリが前のテーブルで動きます（新しい `mca_` テーブルには触りません）。
