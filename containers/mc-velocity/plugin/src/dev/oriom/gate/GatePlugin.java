@@ -228,6 +228,9 @@ public final class GatePlugin {
               log.warn("recheck failed for {}: {} (kept connected)", player.getUsername(), error.toString());
               return;
             }
+            if (!player.isActive()) {
+              return; // left while we asked: do not put its session back
+            }
             if (answer.allowed()) {
               sessions.put(player.getUniqueId(), new Session(session.host(), answer));
               return;
