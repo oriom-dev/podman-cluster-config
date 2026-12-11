@@ -18,8 +18,8 @@ this server receives `oriom.dev` directly, with a catch-all. The earlier stage 1
 | Outbound | MX delivery from the fixed addresses `133.18.180.180` and (with `outboundIPv6 = true`) `2406:8c00:0:3462:133:18:180:180`, HELO `mail.oriom.dev`. At most 20 messages per recipient domain per hour and 200 per sender domain per day (mail leaving the server only; excess waits in the queue); DKIM (RSA and Ed25519) for authenticated `oriom.dev` senders, DSNs and Sieve redirects (the Gmail copy) |
 | Reports | none sent: no DMARC/TLS aggregate reports and no DKIM/SPF/DMARC failure reports (`report.*.send` off). Received reports to `postmaster@oriom.dev` are parsed and kept (see Reports below) |
 | Inbound defences | See "Spam and refusals" below: spam is tagged and filed in Junk, never refused or dropped; only relay, unknown domains, protocol errors, the 25 MiB size limit and rate limits are refused at SMTP (4xx/5xx), each logged with its reason. No backscatter: nothing is accepted and bounced later |
-| Sieve | `sieve/oriom-submit.sieve` (SMTP stage, authenticated submissions): refuses a From header other than the envelope sender. `sieve/oriom-ingest.sieve` (SMTP stage, mail from outside): removes `X-Oriom-*` headers sent by others, then sets `X-Oriom-Original-To` (the envelope recipient) and `X-Oriom-Category`. `sieve/oriom-categories.sieve` (global, included by the account's script): spam to Junk; registered category (`Categories/<category>` exists) to Inbox and that mailbox (the same message in both); everything else to `未登録`. `sieve/gmail-copy.sieve`: the Gmail copy, inserted when `gmailCopy.enable` is set |
-| Categories | the local part up to the first `+` or `.` (`shop.amazon@` and `shop+x@` are `shop`). Addresses with other separators get no category and land in `未登録`. A message with several `oriom.dev` envelope recipients is stored once, with no address and no category (`未登録`) |
+| Sieve | `sieve/oriom-submit.sieve` (SMTP stage, authenticated submissions): refuses a From header other than the envelope sender. `sieve/oriom-ingest.sieve` (SMTP stage, mail from outside): removes `X-Oriom-*` headers sent by others, then sets `X-Oriom-Original-To` (the envelope recipient) and `X-Oriom-Category`. `sieve/oriom-categories.sieve` (global, included by the account's script): spam to Junk; registered category (`Categories/<category>` exists) to Inbox and that mailbox (the same message in both); unregistered category to `Unregistered/<category>`; no category to `Unregistered`. Mailbox names are English only. `sieve/gmail-copy.sieve`: the Gmail copy, inserted when `gmailCopy.enable` is set |
+| Categories | the local part up to the first `+` or `.` (`shop.amazon@` and `shop+x@` are `shop`). Addresses with other separators get no category and land in `Unregistered`. A message with several `oriom.dev` envelope recipients is stored once, with no address and no category (`Unregistered`) |
 | Limits | `MemoryHigh=384M`, `MemoryMax=512M` |
 | Backup | `stalwart-export.service`, started by the restic `daily` job before its snapshot: stops Stalwart (RocksDB lock), `stalwart --export` into `/var/lib/stalwart-export/new`, starts it again (about a minute of downtime; senders retry), and replaces `data/` only with a complete dump. The job stores `/var/lib/stalwart-export`. A failed export does not stop the other backups: the job prints a warning, the unit stays failed (`systemctl --failed`) and the previous dump is stored again |
 | Health | `systemctl is-active stalwart`, `curl -s https://mail.oriom.dev/.well-known/jmap` (401 without login = up) |
@@ -140,9 +140,13 @@ Over `ssh -L 8180:127.0.0.1:8180 operator@<vps>`, webadmin at
    include :global "oriom-categories";
    ```
 
-5. Until a category has its mailbox, its mail stays in `未登録` with the keyword
-   `$cat_<category>`, so it can be moved later. Until the Sieve script is active,
-   Stalwart files mail by itself: spam to Junk, the rest to Inbox.
+5. Until a category has its mailbox, its mail goes to `Unregistered/<category>`
+   with the keyword `$cat_<category>`, so it can be moved later. The script also
+   moves an old `未登録` mailbox (from before the names became English) to
+   `Unregistered`: renamed when `Unregistered` does not exist yet, otherwise its
+   messages move into it (keywords kept) and the empty `未登録` is removed. Until the
+   Sieve script is active, Stalwart files mail by itself: spam to Junk, the rest to
+   Inbox.
 6. Gmail "Send mail as" `<name>@oriom.dev`: SMTP `mail.oriom.dev`, port 465, SSL, the
    account's login and an **app password** created for Gmail (account settings, App
    Passwords), not the account's own password. Revoke it there if Gmail's access is
@@ -236,7 +240,7 @@ openssl s_client -connect mail.oriom.dev:465 -quiet </dev/null 2>&1 | head -3
 
 From outside (a host whose provider allows outgoing port 25): `swaks --to
 test.x@oriom.dev --server mail.oriom.dev` is accepted once the domain and the catch-all
-exist and lands in `未登録` (or `Categories/test`); `--to x@example.net` is refused with
+exist and lands in `Unregistered/test` (or `Categories/test`); `--to x@example.net` is refused with
 "550 5.1.2 Relay not allowed". Send one message to a Gmail address and check
 `dkim=pass` and `spf=pass` in its headers (or use mail-tester.com).
 
@@ -309,7 +313,7 @@ keeps them for `reportAnalysis.retention` (default 30 days).
   same data from the management API: `curl -u <admin> http://127.0.0.1:8180/api/reports/dmarc`
   (also `/api/reports/tls`, `/api/reports/arf`; one report: `/api/reports/dmarc/<id>`).
 - `reportAnalysis.keepMessages` (default `true`): the report mail is also delivered
-  to the mailbox as usual (it lands in `未登録`, or in `Categories/postmaster` if that
+  to the mailbox as usual (it lands in `Unregistered/postmaster`, or in `Categories/postmaster` if that
   exists). `false`: parsed and stored only.
 
 ## Options

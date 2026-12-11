@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Activate the category Sieve script for a mail account and create its
-# Categories/<name> mailboxes (containers/mail/README.md, Setup).
+# Categories/<name> mailboxes (containers/mail/README.md, Setup). Moves an old
+# "未登録" mailbox to "Unregistered".
 #
 #   bin/mail-setup.sh [--ssh operator@mail.oriom.dev] LOGIN [CATEGORY ...]
 #

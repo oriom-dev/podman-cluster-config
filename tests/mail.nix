@@ -15,9 +15,11 @@
 #   use another address in MAIL FROM or in the From header;
 # - the ingest and category Sieve scripts work from the envelope recipient:
 #   registered category -> Inbox and Categories/<cat> (one message, two mailboxes),
-#   unregistered -> 未登録, forged X-Oriom-* headers removed or ignored, several
-#   recipients -> 未登録 (spam -> Junk is not checked: no spam rules without
-#   Internet);
+#   unregistered -> Unregistered/<cat>, no category -> Unregistered, forged
+#   X-Oriom-* headers removed or ignored, several recipients -> Unregistered (spam ->
+#   Junk is not checked: no spam rules without Internet);
+# - jmap-setup.py moves an old "未登録" mailbox to "Unregistered": renamed when
+#   Unregistered is missing, merged (messages and keywords kept) when it exists;
 # - the Gmail copy: each received message is queued for the mail-copy-to address
 #   with the account's address as envelope sender; the address is not in the
 #   configuration file in the Nix store;
@@ -124,6 +126,16 @@ let
                 continue
             res = jmap([["Mailbox/set", {"accountId": acc, "create": {"m": {"name": part, "parentId": parent}}}, "0"]])
             parent = res[0][1]["created"]["m"]["id"]
+    elif cmd == "move":
+        # move SUBJECT MAILBOX: put one message into that mailbox only.
+        acc = account()
+        ids = {v: k for k, v in mailboxes().items()}
+        q = jmap([["Email/query", {"accountId": acc}, "q"],
+                  ["Email/get", {"accountId": acc, "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
+                                 "properties": ["subject"]}, "g"]])
+        eid = [e["id"] for e in q[1][1]["list"] if e["subject"] == sys.argv[2]][0]
+        res = jmap([["Email/set", {"accountId": acc, "update": {eid: {"mailboxIds": {ids[sys.argv[3]]: True}}}}, "0"]])
+        assert eid in res[0][1].get("updated", {}), res
     elif cmd == "list":
         acc = account()
         names = mailboxes()
@@ -333,11 +345,14 @@ pkgs.testers.runNixOSTest {
 
     with subtest("accounts, catch-all and the category script"):
         mail.succeed("mailtest setup")
+        # An old "未登録" mailbox (before the names became English) is renamed.
+        mail.succeed("mailtest mkdir 未登録")
         # bin/mail-setup.sh's JMAP part (the SSH tunnel is not tested here). The
         # password comes on stdin, as it does when stdin is not a terminal.
         out = mail.succeed("printf 'owner-password\n' | ${pkgs.python3.interpreter} ${../lib/mail/jmap-setup.py} owner shop bank")
         print(out)
         assert "script 'oriom' created and active" in out and "Categories/shop created" in out, out
+        assert "未登録 renamed to Unregistered" in out, out
         out = mail.succeed("printf 'owner-password\n' | ${pkgs.python3.interpreter} ${../lib/mail/jmap-setup.py} owner shop")
         print(out)
         assert "script 'oriom' updated and active" in out and "Categories/shop exists" in out, out
@@ -415,22 +430,32 @@ pkgs.testers.runNixOSTest {
         assert p["mailboxes"] == ["Categories/shop", "Inbox"] and p["original"] == ["shop+news@oriom.dev"], p
 
         u = got["unregistered"]
-        assert u["mailboxes"] == ["未登録"] and u["category"] == ["news"] and "$cat_news" in u["keywords"], u
+        assert u["mailboxes"] == ["Unregistered/news"] and u["category"] == ["news"] and "$cat_news" in u["keywords"], u
 
         h = got["hyphen"]
-        assert h["mailboxes"] == ["未登録"] and h["original"] == ["my-shop.amazon@oriom.dev"] and not h["category"], h
+        assert h["mailboxes"] == ["Unregistered"] and h["original"] == ["my-shop.amazon@oriom.dev"] and not h["category"], h
 
         f = got["forged"]
         assert f["original"] == ["news.x@oriom.dev"] and f["category"] == ["news"], f
-        assert f["mailboxes"] == ["未登録"] and not f["envto"], f
+        assert f["mailboxes"] == ["Unregistered/news"] and not f["envto"], f
 
         t2 = got["two-rcpts"]
-        assert t2["mailboxes"] == ["未登録"] and not t2["original"] and not t2["category"], t2
+        assert t2["mailboxes"] == ["Unregistered"] and not t2["original"] and not t2["category"], t2
 
         # Spam -> Junk is not asserted: Stalwart downloads its spam-filter rules
         # (GTUBE included) from GitHub at start, which fails without Internet
         # ("Resource error"), so nothing is scored as spam in this VM.
         print("gtube (not asserted, no spam rules offline):", got["gtube"])
+
+    with subtest("old 未登録 merged into an existing Unregistered"):
+        mail.succeed("mailtest mkdir 未登録")
+        mail.succeed("mailtest move unregistered 未登録")
+        out = mail.succeed("printf 'owner-password\n' | ${pkgs.python3.interpreter} ${../lib/mail/jmap-setup.py} owner")
+        print(out)
+        assert "未登録 merged into Unregistered (1 messages moved)" in out, out
+        u = json.loads(mail.succeed("mailtest list"))["unregistered"]
+        assert u["mailboxes"] == ["Unregistered"] and "$cat_news" in u["keywords"], u
+        assert "未登録" not in mail.succeed("mailtest list")
 
     with subtest("DMARC report to postmaster@ is parsed and kept in the mailbox"):
         time.sleep(0.5)

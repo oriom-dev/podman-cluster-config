@@ -8,7 +8,7 @@
 #
 # The address is the envelope recipient (the MX of oriom.dev is this server). With
 # more than one envelope recipient the message is stored once, so no single address
-# applies: it gets no address and no category (-> 未登録).
+# applies: it gets no address and no category (-> Unregistered).
 #
 # Category: the local part up to the first `+` or `.` (owner's decision; addresses
 # using other characters get no category and stay unregistered). Lower case, [a-z0-9].

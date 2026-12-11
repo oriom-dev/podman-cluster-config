@@ -10,11 +10,14 @@
 # - registered category (the mailbox Categories/<category> exists)
 #                                        -> Inbox and Categories/<category>, the same
 #                                           message in both mailboxes (not a copy)
-# - unregistered or no category, and mail without X-Oriom-Original-To (several
-#   envelope recipients, or an address the ingest script does not accept)
-#                                        -> 未登録 (created when missing), never Inbox
+# - unregistered category               -> Unregistered/<category> (created when
+#                                           missing), never Inbox
+# - no category, and mail without X-Oriom-Original-To (several envelope recipients,
+#   or an address the ingest script does not accept)
+#                                        -> Unregistered (created when missing)
 # Every categorised message gets the keyword $cat_<category>, so the webmail can group
-# the unregistered ones and move them when a category is registered.
+# the unregistered ones and move them when a category is registered. Mailbox names
+# are English only (owner's rule).
 #
 # With services.oriom-mail.gmailCopy.enable, every message that is not spam is also
 # redirected to the owner's Gmail (sieve/gmail-copy.sieve replaces the marker below).
@@ -39,6 +42,8 @@ if allof (exists "X-Oriom-Original-To",
     fileinto "Categories/${cat}";
     stop;
   }
+  fileinto :create "Unregistered/${cat}";
+  stop;
 }
 
-fileinto :create "未登録";
+fileinto :create "Unregistered";

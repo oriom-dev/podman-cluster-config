@@ -1,5 +1,10 @@
 """Activate the category Sieve script and create Categories/<name> mailboxes over JMAP.
 
+Also moves the old Japanese-named mailbox "未登録" to "Unregistered" (mailbox names
+are English only): renamed in place when "Unregistered" does not exist yet, otherwise
+its messages and sub-mailboxes move into "Unregistered" and the empty old mailbox is
+removed. Messages keep their keywords ($cat_<category>).
+
 Used by bin/mail-setup.sh (through an SSH tunnel to Stalwart's 127.0.0.1:8180) and by
 tests/mail.nix. Idempotent: an existing script named "oriom" is updated in place and
 made active; existing mailboxes are left alone.
@@ -20,6 +25,8 @@ import urllib.error
 import urllib.request
 
 SCRIPT_NAME = "oriom"
+UNREGISTERED = "Unregistered"
+OLD_UNREGISTERED = "未登録"
 SCRIPT = b'require ["include"];\r\ninclude :global "oriom-categories";\r\n'
 CORE = "urn:ietf:params:jmap:core"
 MAIL = "urn:ietf:params:jmap:mail"
@@ -59,7 +66,7 @@ class Client:
 
 def set_ok(resp, key, what):
     args = resp[1]
-    failed = args.get("notCreated") or args.get("notUpdated")
+    failed = args.get("notCreated") or args.get("notUpdated") or args.get("notDestroyed")
     if failed:
         sys.exit(f"error: {what}: {failed}")
     return args.get(key, {})
@@ -90,6 +97,37 @@ def mailboxes(c, acc):
     res = c.call([CORE, MAIL], [["Mailbox/get", {"accountId": acc,
                                                  "properties": ["name", "parentId"]}, "0"]])
     return res[0][1]["list"]
+
+
+def migrate_unregistered(c, acc):
+    boxes = mailboxes(c, acc)
+    top = {b["name"]: b["id"] for b in boxes if not b.get("parentId")}
+    old = top.get(OLD_UNREGISTERED)
+    if not old:
+        return
+    new = top.get(UNREGISTERED)
+    if not new:
+        args = {"accountId": acc, "update": {old: {"name": UNREGISTERED}}}
+        set_ok(c.call([CORE, MAIL], [["Mailbox/set", args, "0"]])[0], "updated", "Mailbox")
+        print(f"mailbox: {OLD_UNREGISTERED} renamed to {UNREGISTERED} (contents unchanged)")
+        return
+    moved = 0
+    while True:
+        q = c.call([CORE, MAIL], [["Email/query", {"accountId": acc, "filter": {"inMailbox": old},
+                                                   "limit": 200}, "0"]])[0][1]["ids"]
+        if not q:
+            break
+        upd = {i: {f"mailboxIds/{old}": None, f"mailboxIds/{new}": True} for i in q}
+        set_ok(c.call([CORE, MAIL], [["Email/set", {"accountId": acc, "update": upd}, "0"]])[0],
+               "updated", "Email")
+        moved += len(q)
+    for b in boxes:
+        if b.get("parentId") == old:
+            args = {"accountId": acc, "update": {b["id"]: {"parentId": new}}}
+            set_ok(c.call([CORE, MAIL], [["Mailbox/set", args, "0"]])[0], "updated", "Mailbox")
+    args = {"accountId": acc, "destroy": [old], "onDestroyRemoveEmails": False}
+    set_ok(c.call([CORE, MAIL], [["Mailbox/set", args, "0"]])[0], "destroyed", "Mailbox")
+    print(f"mailbox: {OLD_UNREGISTERED} merged into {UNREGISTERED} ({moved} messages moved)")
 
 
 def ensure_mailbox(c, acc, name, parent):
@@ -124,6 +162,7 @@ def main():
     if not acc:
         sys.exit("error: no mail account for this login")
 
+    migrate_unregistered(c, acc)
     activate_sieve(c, acc)
     if a.categories:
         root, new = ensure_mailbox(c, acc, "Categories", None)
