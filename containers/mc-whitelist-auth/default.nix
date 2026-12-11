@@ -16,7 +16,7 @@
 # - mc-whitelist-auth_env (existing envfile): DB_URL=postgresql://…
 # - opt-in files listed in `secrets` once the owner has added them (sops-nix fails the
 #   build on a declared key that is missing): mc-auth-authz-token, mc-auth-admin-token,
-#   mc-auth-google-client-secret-<tenant>. Each is mounted read-only into
+#   mc-auth-db-password, mc-auth-google-client-secret-<tenant>. Each is mounted read-only into
 #   /run/secrets/mc-auth/ without the `mc-auth-` prefix. Without one, its feature is
 #   off (503 / sign-in disabled / "準備中") and everything else works.
 { config, lib, pkgs, ... }:
@@ -29,9 +29,11 @@ let
   image = "localhost/mc-whitelist-auth:${built.image.imageTag}";
 
   googleTenants = lib.attrNames (lib.filterAttrs (_: t: lib.elem "google-workspace" t.methods) mc.tenants);
-  knownSecrets = [ "mc-auth-authz-token" "mc-auth-admin-token" ]
+  knownSecrets = [ "mc-auth-authz-token" "mc-auth-admin-token" "mc-auth-db-password" ]
     ++ map (t: "mc-auth-google-client-secret-${t}") googleTenants;
   secretFile = name: lib.removePrefix "mc-auth-" name;
+  podman = "${config.virtualisation.podman.package}/bin/podman";
+  dbRole = lib.elem "mc-auth-db-password" cfg.secrets;
 
   tenantsFile = pkgs.writeText "mc-auth-tenants.json" (builtins.toJSON {
     tenants = lib.mapAttrsToList
@@ -129,6 +131,9 @@ in
         MCA_TENANTS_FILE = "/etc/mc-auth/tenants.json";
         MCA_SECRETS_DIR = "/run/secrets/mc-auth";
         NODE_OPTIONS = "--max-old-space-size=96";
+      } // lib.optionalAttrs dbRole {
+        # With mc-auth-db-password: connect as the non-superuser role below.
+        MCA_DB_USER = "mca_app";
       };
       environmentFiles = [ config.sops.secrets.mc-whitelist-auth_env.path ];
       ports = [
@@ -159,6 +164,51 @@ in
         "--health-timeout=10s"
         "--health-retries=3"
       ];
+    };
+
+    # The app's own database role (review M3, 2026-12-11). DB_URL names the container's
+    # superuser (POSTGRES_USER), which could also run COPY ... PROGRAM. Once the owner
+    # has added mc-auth-db-password, this creates `mca_app` (no superuser, no CREATEDB or
+    # CREATEROLE), sets its password, and hands it the mca_ tables; the app then connects
+    # as mca_app (MCA_DB_USER). Idempotent; runs before every start of the app.
+    systemd.services.mc-whitelist-auth-db-role = lib.mkIf dbRole {
+      description = "Non-superuser database role for mc-whitelist-auth";
+      requires = [ "podman-mc-whitelist-db.service" ];
+      after = [ "podman-mc-whitelist-db.service" ];
+      before = [ "podman-mc-whitelist-auth.service" ];
+      requiredBy = [ "podman-mc-whitelist-auth.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+      script = ''
+        set -euo pipefail
+        pw=$(cat ${config.sops.secrets.mc-auth-db-password.path})
+        # Only letters and digits: it is written into SQL below (openssl rand -hex 32).
+        [[ $pw =~ ^[A-Za-z0-9]{32,128}$ ]] || { echo "mc-auth-db-password: use 32-128 letters or digits" >&2; exit 1; }
+        for _ in $(seq 90); do
+          ${podman} exec mc-whitelist-db pg_isready -q -U whitelist_auth -d defaultdb && break
+          sleep 2
+        done
+        # Through stdin, so the password is in no command line.
+        ${podman} exec -i mc-whitelist-db psql -q -v ON_ERROR_STOP=1 -U whitelist_auth -d defaultdb <<SQL
+        DO \$\$ BEGIN
+          IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'mca_app') THEN CREATE ROLE mca_app; END IF;
+        END \$\$;
+        ALTER ROLE mca_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
+          CONNECTION LIMIT 10 PASSWORD '$pw';
+        REVOKE ALL ON DATABASE defaultdb FROM PUBLIC;
+        GRANT CONNECT, TEMPORARY ON DATABASE defaultdb TO mca_app;
+        GRANT USAGE, CREATE ON SCHEMA public TO mca_app;
+        DO \$\$ DECLARE r record; BEGIN
+          FOR r IN SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                   WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relname LIKE 'mca\_%'
+                     AND pg_get_userbyid(c.relowner) <> 'mca_app' LOOP
+            EXECUTE format('ALTER TABLE public.%I OWNER TO mca_app', r.relname);
+          END LOOP;
+        END \$\$;
+        SQL
+      '';
     };
 
     services.caddy.virtualHosts = lib.genAttrs

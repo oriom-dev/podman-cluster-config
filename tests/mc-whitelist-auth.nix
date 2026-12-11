@@ -11,7 +11,8 @@
 # not (publicTenants); the admin and authorization ports are not reachable through
 # Caddy; the authorization port is not published on the host and answers only with the
 # token from the mc-whitelist network (as Velocity will); a challenge page does not use
-# its code up; admin sign-in and invite issuance; restart keeps the data (migrations
+# its code up; admin sign-in and invite issuance; the app connects as the non-superuser
+# role mca_app that owns its tables; restart keeps the data (migrations
 # are idempotent). Passkey and Google sign-in need a browser and Google; their server
 # side is covered by app/src/test/flows.test.ts, which runs in the package build.
 { pkgs, lib, inputs, ... }:
@@ -25,6 +26,7 @@ let
     mc-whitelist-auth_env: DB_URL=postgresql://whitelist_auth:test-db-password@mc-whitelist-db.ts.home.arpa:5432/defaultdb?sslmode=disable
     mc-auth-authz-token: test-authz-token-0123456789abcdef
     mc-auth-admin-token: test-admin-token-0123456789abcdef
+    mc-auth-db-password: 0123456789abcdef0123456789abcdef
     EOF
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
       --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
@@ -65,7 +67,7 @@ pkgs.testers.runNixOSTest {
     services.mc-whitelist-auth = {
       enable = true;
       publicTenants = [ "oriom" ];
-      secrets = [ "mc-auth-authz-token" "mc-auth-admin-token" ];
+      secrets = [ "mc-auth-authz-token" "mc-auth-admin-token" "mc-auth-db-password" ];
     };
     virtualisation.oci-containers.containers.mc-whitelist-db = {
       image = lib.mkForce "localhost/postgres-test:17";
@@ -85,7 +87,7 @@ pkgs.testers.runNixOSTest {
     sops.age.sshKeyPaths = [ ];
     sops.gnupg.sshKeyPaths = [ ];
     sops.secrets = lib.genAttrs
-      [ "mc-whitelist-db_env" "mc-whitelist-auth_env" "mc-auth-authz-token" "mc-auth-admin-token" ]
+      [ "mc-whitelist-db_env" "mc-whitelist-auth_env" "mc-auth-authz-token" "mc-auth-admin-token" "mc-auth-db-password" ]
       (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
   };
 
@@ -202,6 +204,13 @@ pkgs.testers.runNixOSTest {
         assert psql("SELECT count(*) FROM mca_invite WHERE note = 'vm-test' AND used_at IS NULL") == "1"
         # Admin pages are not reachable through Caddy under any site.
         assert vps.succeed(f"{CADDY} -o /dev/null -w '%{{http_code}}' https://mc.oriom.dev/t/oriom") == "404"
+
+    with subtest("the app uses its own non-superuser database role"):
+        assert psql("SELECT rolsuper OR rolcreatedb OR rolcreaterole FROM pg_roles WHERE rolname = 'mca_app'") == "f"
+        owners = psql("SELECT DISTINCT pg_get_userbyid(relowner) FROM pg_class WHERE relname LIKE 'mca%' AND relkind = 'r'")
+        assert owners == "mca_app", owners
+        users = psql("SELECT DISTINCT usename FROM pg_stat_activity WHERE datname = 'defaultdb' AND usename <> 'whitelist_auth'")
+        assert users == "mca_app", users
 
     with subtest("restart keeps data"):
         vps.succeed("systemctl restart podman-mc-whitelist-auth.service")

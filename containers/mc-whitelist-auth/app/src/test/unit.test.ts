@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
-import { parseTenants } from '../config.ts';
+import { parseTenants, withDbRole } from '../config.ts';
 import { TENANTS } from './fixtures.ts';
 import { authorizationUrl, checkGoogleClaims, pkceChallenge, verifyIdToken } from '../google.ts';
 import {
@@ -98,6 +98,18 @@ describe('util', () => {
 });
 
 describe('config', () => {
+  it('switches the database role only when both the user and its password are set', () => {
+    const url = 'postgresql://whitelist_auth:old@mc-whitelist-db.ts.home.arpa:5432/defaultdb?sslmode=disable';
+    assert.equal(withDbRole(url, undefined, 'x'), url);
+    assert.equal(withDbRole(url, 'mca_app', null), url);
+    const u = new URL(withDbRole(url, 'mca_app', 'p@ss/word'));
+    assert.equal(u.username, 'mca_app');
+    assert.equal(decodeURIComponent(u.password), 'p@ss/word');
+    assert.equal(u.host, 'mc-whitelist-db.ts.home.arpa:5432');
+    assert.equal(u.pathname, '/defaultdb');
+    assert.equal(u.search, '?sslmode=disable');
+  });
+
   it('parses tenants with defaults', () => {
     const [oriom, tompedia] = parseTenants(TENANTS);
     assert.equal(oriom!.webHost, 'mc.oriom.dev');

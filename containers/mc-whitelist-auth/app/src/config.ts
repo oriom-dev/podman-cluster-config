@@ -171,6 +171,20 @@ const defaultGateway = (): string | null => {
   return null;
 };
 
+/**
+ * Connect as the app's own role instead of the one in DB_URL. DB_URL keeps the
+ * container's superuser (POSTGRES_USER, from before 2026-12); once the owner has added
+ * mc-auth-db-password, mc-whitelist-db creates the non-superuser `mca_app` with it,
+ * hands it the mca_ tables, and the app connects as that role.
+ */
+export const withDbRole = (dbUrl: string, user: string | undefined, password: string | null): string => {
+  if (!user || !password) return dbUrl;
+  const u = new URL(dbUrl);
+  u.username = encodeURIComponent(user);
+  u.password = encodeURIComponent(password);
+  return u.toString();
+};
+
 export const loadConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
   const tenantsFile = str(env.MCA_TENANTS_FILE, 'MCA_TENANTS_FILE');
   const tenants = parseTenants(JSON.parse(readFileSync(tenantsFile, 'utf8')));
@@ -183,7 +197,7 @@ export const loadConfig = (env: NodeJS.ProcessEnv = process.env): Config => {
   const port = (v: string | undefined, d: number) => (v ? Number(v) : d);
   return {
     tenants,
-    dbUrl: str(env.DB_URL, 'DB_URL'),
+    dbUrl: withDbRole(str(env.DB_URL, 'DB_URL'), env.MCA_DB_USER, readSecret(dir, 'db-password')),
     ports: {
       public: port(env.MCA_PUBLIC_PORT, 3000),
       internal: port(env.MCA_INTERNAL_PORT, 3001),
