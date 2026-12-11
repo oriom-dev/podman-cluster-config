@@ -52,10 +52,10 @@ in
   # OK, 2026-12-11).
   services.oriom-mail.enable = true;
   services.oriom-mail.directInbound = true;
-  services.oriom-mail.secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" ];
-  # Copy received mail (not spam) to the owner's Gmail while moving: add
-  # "mail-copy-to" to secrets.yaml and to the list above, then set this (README).
-  services.oriom-mail.gmailCopy.enable = false;
+  services.oriom-mail.secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" ];
+  # Copy received mail (not spam) to the owner's Gmail while moving (owner's
+  # decision, 2026-12-11; README).
+  services.oriom-mail.gmailCopy.enable = true;
   services.oriom-mail.sourceAddresses = {
     ipv4 = publicIPv4;
     ipv6 = publicIPv6;
