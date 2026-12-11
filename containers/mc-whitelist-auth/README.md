@@ -80,10 +80,10 @@ Velocity（段階 C で作る）がログインのたびにここへ問い合わ
   IPv4 はアドレスごと、IPv6 は /64 ごとに数えます。IP は Caddy からの接続のときだけ X-Forwarded-For を使います
   （コンテナの既定ゲートウェイを自動で見つけます）。詳しくは「IPv4 / IPv6」。
 
-## 認可 API（Velocity 向け、段階 C で使う）
+## 認可 API（Velocity 向け）
 
 ```
-POST http://mc-whitelist-auth:3001/v1/authorize
+POST http://127.0.0.1:3005/v1/authorize      # VPS の上から（Velocity）
 Authorization: Bearer <mc-auth-authz-token>
 Content-Type: application/json
 
@@ -97,8 +97,10 @@ Content-Type: application/json
   - `reason`：`not_linked` / `expired`（URL あり）、`unknown_host` / `server_not_allowed` / `rate_limited` / `invalid_request`（URL なし）
 - トークンが違えば 401、トークンが未設定なら 503 です。Velocity は失敗したら入れない（fail-closed）でください。
 
-Velocity は `mc-whitelist` ネットワークに参加し、`http://mc-whitelist-auth:3001` を呼びます。
-ログイン時（LoginEvent）と、サーバー移動時（ServerPreConnectEvent、`server` 付き）の両方で呼んでください。
+Velocity（`containers/mc-velocity`）はホストネットワークで動くので、Podman のネットワークには入れません。
+そのため、`services.mc-velocity` を有効にすると、このコンテナは 3001 を **`127.0.0.1:3005` にだけ**公開します
+（`authzHostPort`）。Caddy は通らず、ほかのアドレスにも出ません。守りはトークンです。
+Velocity のプラグインは、ログイン時、サーバー移動時（`server` 付き）、接続中のプレイヤー全員を 30 秒ごとに呼びます。
 
 ## 管理画面
 
@@ -306,14 +308,16 @@ oriom-main = { tenants = [ "oriom" ]; role = "main"; node = "home-desktop"; port
 ```
 
 - 団体はサーバーを論理名でしか知りません（`servers`、`defaultServer`）。どのノードのどのポートかは
-  このレジストリだけが持ちます。段階 C で、Velocity の `[servers]` と forced-hosts、各ノードの Paper コンテナ、
-  ACL と tailscale0 の許可ポートを、ここから生成します。
+  このレジストリだけが持ちます。Velocity の `[servers]` と forced-hosts、各ノードの Paper コンテナ、
+  tailscale0 の許可ポートは、ここから生成します（`containers/mc-velocity`、`containers/mc-paper`）。
+  Headscale の ACL（`containers/headscale/acl.hujson`）だけは手で書いたファイルなので、ポートを足したらそこも足します。
 - ワールドと設定は、サーバーごとに 1 つのディレクトリ（`dataDir`、既定 `/srv/data/minecraft/<名前>`）だけに置きます。
   ほかのサーバーと共有しません。プラグインの設定もこの中に置くか、Nix で生成して読み取り専用で渡します。
-- いまのメモリの見積もり：ロビー 1 GiB × 2、本番 2.5 GiB × 2 で 7 GiB（home-desktop は 8 GiB）。
-  足りなければ、tompedia はロビーをやめて `defaultServer = "tompedia-main"` にします（段階 C で決める）。
+- メモリ（2026-12-11 に実測）：home-desktop は 7.76 GiB で、空きは 7.32 GiB（スワップなし）。最初の案
+  （ロビー 1 GiB × 2、本番 2.5 GiB × 2 で 7 GiB）は収まらないので、tompedia はロビーをやめて本番に直接入れ、
+  oriom のロビーは小さな平らなワールド（768 MiB）にしました。合計 5.8 GiB です。
 
-いまは 1 台です。desktop-1 が止まったら、Velocity は「停止中」と表示して切ります（段階 C）。
+いまは 1 台です。desktop-1 が止まったら、Velocity は「停止中」と表示して切ります（`containers/mc-velocity`）。
 ノードを増やして「常に別ノードへ同期しておき、落ちたら切り替える」構成にするときは、次だけを変えます。
 
 1. レジストリ：`node = "home-desktop";` を `nodes = [ "home-desktop" "<新ノード>" ];`（先頭が主系）に変える。

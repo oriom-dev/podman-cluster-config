@@ -4,8 +4,9 @@
 # - 3000 public: the sign-in pages of every tenant (Host decides the tenant). Published
 #   on 127.0.0.1:`publicHostPort`; Caddy serves each tenant's webHost from it, but only
 #   for tenants listed in `publicTenants` (a new public site needs the owner's OK).
-# - 3001 internal: POST /v1/authorize for Velocity. Not published; only containers on
-#   the `mc-whitelist` Podman network reach it, with the authz token.
+# - 3001 internal: POST /v1/authorize for Velocity, with the authz token. Published only
+#   on 127.0.0.1:`authzHostPort` when Velocity runs here (containers/mc-velocity, host
+#   network); never behind Caddy, never on another address.
 # - 3002 admin: published on 127.0.0.1:`adminHostPort` only (SSH tunnel), never behind
 #   Caddy; signing in needs the admin token.
 #
@@ -86,6 +87,15 @@ in
       description = "Loopback port on the host for the public port (Caddy proxies here).";
     };
 
+    authzHostPort = lib.mkOption {
+      type = lib.types.nullOr lib.types.port;
+      default = null;
+      description = ''
+        Loopback port for the authorization API (3001). Set by containers/mc-velocity;
+        null keeps it unpublished.
+      '';
+    };
+
     adminHostPort = lib.mkOption {
       type = lib.types.port;
       default = 3004;
@@ -158,13 +168,13 @@ in
       ports = [
         "127.0.0.1:${toString cfg.publicHostPort}:3000"
         "127.0.0.1:${toString cfg.adminHostPort}:3002"
-        # 3001 (authorization API) is not published.
-      ];
+      ] ++ lib.optional (cfg.authzHostPort != null)
+        # For Velocity on the host network only; loopback, token required.
+        "127.0.0.1:${toString cfg.authzHostPort}:3001";
       volumes = [ "${tenantsFile}:/etc/mc-auth/tenants.json:ro" ]
         ++ map (s: "${config.sops.secrets.${s}.path}:/run/secrets/mc-auth/${secretFile s}:ro") cfg.secrets;
       extraOptions = [
         "--network=mc-whitelist"
-        # Velocity (stage C) joins this network and calls http://mc-whitelist-auth:3001.
         "--network-alias=mc-whitelist-auth"
         "--user=${toString uid}:${toString uid}"
         "--read-only"

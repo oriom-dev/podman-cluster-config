@@ -15,6 +15,8 @@ in
     ../../containers/cluster-hello
     ../../containers/jpost-api
     ../../containers/mc-whitelist-auth
+    ../../containers/mc-velocity
+    ../../containers/mc-paper
     ../../containers/omni-tcp-probe
     ../../containers/mosimo-pds
     ../../containers/happyview
@@ -35,6 +37,14 @@ in
   # (containers/mc-whitelist-auth/README.md).
   services.mc-whitelist-auth.publicTenants = [ "oriom" ];
   services.mc-whitelist-auth.secrets = [ ];
+  # Minecraft proxy (containers/mc-velocity). Stays stopped until the owner has added
+  # its secrets and listed them here; 25565 stays closed until
+  # oriom.minecraft.proxy.openFirewall (owner's OK).
+  services.mc-velocity.enable = true;
+  services.mc-velocity.secrets = [ ];
+  # Off-host copy of the world snapshots, pulled from home-desktop. Enable once the
+  # owner has added mc-backup-restic-password and mc-backup-rest-password.
+  services.mc-paper.backup.pull.enable = false;
   services.mosimo-pds.enable = true;
   services.happyview.enable = true; # with its BSAF sidecar
   services.mosimo-web.enable = true;

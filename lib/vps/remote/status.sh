@@ -25,5 +25,9 @@ else
 fi
 nixos-version --json
 systemctl show mosimo-pds mosimo-bsaf mosimo-bsaf-publisher \
-  podman-cluster-hello podman-jpost-api podman-mc-whitelist-db podman-mc-whitelist-auth \
+  podman-cluster-hello podman-jpost-api podman-mc-whitelist-db podman-mc-whitelist-auth podman-mc-velocity \
   --property=Id,ActiveState,SubState,NRestarts,ExecStart
+# Minecraft status ping (containers/mc-velocity/status.nix): mc_velocity=up, mc_<server>=up|down.
+if [[ -r /run/mc-status/status ]]; then
+  sed 's/^/mc_/' /run/mc-status/status
+fi

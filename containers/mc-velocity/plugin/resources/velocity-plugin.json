@@ -1,0 +1,1 @@
+{"id":"oriom-gate","name":"Oriom Gate","version":"1.0.0","description":"Tenant authorization for the Oriom Minecraft proxy","authors":["oriom"],"dependencies":[],"main":"dev.oriom.gate.GatePlugin"}
