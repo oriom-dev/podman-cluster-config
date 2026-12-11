@@ -27,8 +27,6 @@ creation_rules:
           - *desktop1_nixos
           - *kagoya_vps1
 
-  # Minecraft: read by both kagoya-vps (Velocity, backup pull) and home-desktop (Paper,
-  # backups). Only secrets that home-desktop really needs go in these two files.
   - path_regex: (^|/)containers/(mc-velocity|mc-paper)/secrets\.yaml$
     key_groups:
       - age:
