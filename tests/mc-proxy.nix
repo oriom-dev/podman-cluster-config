@@ -28,7 +28,7 @@ let
     mc-whitelist-db_env: POSTGRES_PASSWORD=test-db-password
     mc-whitelist-auth_env: DB_URL=postgresql://whitelist_auth:test-db-password@mc-whitelist-db.ts.home.arpa:5432/defaultdb?sslmode=disable
     mc-auth-authz-token: test-authz-token-0123456789abcdef
-    mc-velocity-forwarding-secret: test-forwarding-secret-0123456789
+    mc-velocity-forwarding-secret: testforwardingsecret0123456789abcdef
     EOF
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
       --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
@@ -84,7 +84,6 @@ let
       proxy = {
         onlineMode = false; # no Mojang in the VM
         recheckSeconds = 5;
-        openFirewall = lib.mkForce true; # the client connects from VLAN 2
       };
     };
     environment.systemPackages = [ pkgs.python3 ];
@@ -107,6 +106,9 @@ pkgs.testers.runNixOSTest {
     virtualisation.memorySize = 2048;
     virtualisation.diskSize = 4096;
     virtualisation.cores = 2;
+    # The client on VLAN 2 must reach 25565. proxy.openFirewall is refused together with
+    # onlineMode = false (the assertion this test also relies on), so open it here.
+    networking.firewall.allowedTCPPorts = [ 25565 ];
 
     services.mc-whitelist-auth = {
       enable = true;

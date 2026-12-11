@@ -223,8 +223,14 @@ in
   config.networking.firewall.allowedTCPPorts =
     lib.mkIf (cfg.proxy.openFirewall && config.networking.hostName == cfg.proxy.node) [ cfg.proxy.port ];
 
-  config.assertions =
-    lib.concatLists (lib.mapAttrsToList
+  config.assertions = [
+    {
+      # Offline mode lets anyone claim any name and UUID: never on the Internet.
+      assertion = cfg.proxy.onlineMode || !cfg.proxy.openFirewall;
+      message = "oriom.minecraft.proxy: onlineMode = false must not be combined with openFirewall = true";
+    }
+  ]
+    ++ lib.concatLists (lib.mapAttrsToList
       (sname: s: map
         (t: {
           assertion = cfg.tenants ? ${t};
