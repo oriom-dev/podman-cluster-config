@@ -13,7 +13,8 @@
 # hosts/common/minecraft.nix). Data lives in mc-whitelist-db (PostgreSQL).
 #
 # Secrets (sops, containers/mc-whitelist-auth/secrets.yaml):
-# - mc-whitelist-auth_env (existing envfile): DB_URL=postgresql://…
+# - mc-whitelist-auth_env (existing envfile): the superuser's DB_URL=postgresql://…; given to
+#   the app only while mc-auth-db-password is missing (then it connects as mca_app).
 # - opt-in files listed in `secrets` once the owner has added them (sops-nix fails the
 #   build on a declared key that is missing): mc-auth-authz-token, mc-auth-admin-token,
 #   mc-auth-db-password, mc-auth-google-client-secret-<tenant>. Each is mounted read-only into
@@ -90,6 +91,16 @@ in
       default = 3004;
       description = "Loopback port on the host for the admin pages (ssh -L 3004:127.0.0.1:3004).";
     };
+
+    dbAddress = lib.mkOption {
+      type = lib.types.str;
+      default = "mc-whitelist-db.ts.home.arpa:5432/defaultdb?sslmode=disable";
+      description = ''
+        host:port/database?options of mc-whitelist-db, without credentials. With
+        mc-auth-db-password the app gets only postgresql://mca_app@<this> and reads the
+        password from its secret file; the superuser's DB_URL stays out of the container.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -106,7 +117,12 @@ in
       }
     ];
 
-    sops.secrets = {
+    # Without mc-auth-db-password the app still connects with the superuser's DB_URL.
+    warnings = lib.optional (!dbRole)
+      "mc-whitelist-auth: no mc-auth-db-password; the app connects to PostgreSQL as its superuser (README: 秘密情報)";
+
+    sops.secrets = lib.optionalAttrs (!dbRole) {
+      # The superuser's DB_URL, only for the app's legacy setup (no mc-auth-db-password).
       mc-whitelist-auth_env = {
         sopsFile = ./secrets.yaml;
         format = "yaml";
@@ -132,10 +148,13 @@ in
         MCA_SECRETS_DIR = "/run/secrets/mc-auth";
         NODE_OPTIONS = "--max-old-space-size=96";
       } // lib.optionalAttrs dbRole {
-        # With mc-auth-db-password: connect as the non-superuser role below.
+        # With mc-auth-db-password: connect as the non-superuser role below. No
+        # credentials here; the password comes from /run/secrets/mc-auth/db-password, and
+        # the superuser's DB_URL (mc-whitelist-auth_env) is not given to the container.
+        DB_URL = "postgresql://mca_app@${cfg.dbAddress}";
         MCA_DB_USER = "mca_app";
       };
-      environmentFiles = [ config.sops.secrets.mc-whitelist-auth_env.path ];
+      environmentFiles = lib.optional (!dbRole) config.sops.secrets.mc-whitelist-auth_env.path;
       ports = [
         "127.0.0.1:${toString cfg.publicHostPort}:3000"
         "127.0.0.1:${toString cfg.adminHostPort}:3002"

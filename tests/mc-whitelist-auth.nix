@@ -221,6 +221,10 @@ pkgs.testers.runNixOSTest {
         assert psql("SELECT count(*) FROM mca_deny_email") == "1"
 
     with subtest("the app uses its own non-superuser database role"):
+        # The superuser's DB_URL (and its password) is not in the app container (review A1).
+        env = vps.succeed("timeout 60 podman inspect mc-whitelist-auth --format '{{range .Config.Env}}{{println .}}{{end}}'")
+        assert "test-db-password" not in env and "whitelist_auth" not in env, env
+        assert "DB_URL=postgresql://mca_app@mc-whitelist-db.ts.home.arpa:5432/defaultdb?sslmode=disable" in env, env
         assert psql("SELECT rolsuper OR rolcreatedb OR rolcreaterole FROM pg_roles WHERE rolname = 'mca_app'") == "f"
         owners = psql("SELECT DISTINCT pg_get_userbyid(relowner) FROM pg_class WHERE relname LIKE 'mca%' AND relkind = 'r'")
         assert owners == "mca_app", owners

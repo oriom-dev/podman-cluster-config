@@ -173,10 +173,10 @@ const defaultGateway = (): string | null => {
 };
 
 /**
- * Connect as the app's own role instead of the one in DB_URL. DB_URL keeps the
- * container's superuser (POSTGRES_USER, from before 2026-12); once the owner has added
- * mc-auth-db-password, mc-whitelist-db creates the non-superuser `mca_app` with it,
- * hands it the mca_ tables, and the app connects as that role.
+ * Connect as the app's own role. Once the owner has added mc-auth-db-password, the Nix
+ * module creates the non-superuser `mca_app` with it and gives the app a DB_URL without
+ * credentials (postgresql://mca_app@host/db); the password is read from its secret
+ * file here. Without it, DB_URL is the superuser's from the env file (legacy).
  */
 export const withDbRole = (dbUrl: string, user: string | undefined, password: string | null): string => {
   if (!user || !password) return dbUrl;

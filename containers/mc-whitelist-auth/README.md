@@ -136,7 +136,7 @@ ssh -L 3004:127.0.0.1:3004 operator@133.18.180.180
 
 | キー | 中身 | 作り方 | 入れないと |
 |---|---|---|---|
-| `mc-whitelist-auth_env`（既存） | `DB_URL=postgresql://whitelist_auth:<パスワード>@mc-whitelist-db.ts.home.arpa:5432/defaultdb?sslmode=disable` | 既存のまま | 起動しない |
+| `mc-whitelist-auth_env`（既存） | `DB_URL=postgresql://whitelist_auth:<パスワード>@mc-whitelist-db.ts.home.arpa:5432/defaultdb?sslmode=disable` | 既存のまま | `mc-auth-db-password` がないとき起動しない（あるときは使わない） |
 | `mc-auth-authz-token` | Velocity との共有トークン | `openssl rand -hex 32` | 認可 API が 503（Velocity ができるまでは不要） |
 | `mc-auth-admin-token` | 管理画面のトークン | `openssl rand -base64 33` | 管理画面にサインインできない（招待コードを出せない） |
 | `mc-auth-db-password` | アプリ専用の DB ロール `mca_app` のパスワード | `openssl rand -hex 32`（英数字だけ） | スーパーユーザーのまま DB につなぐ |
@@ -147,13 +147,20 @@ ssh -L 3004:127.0.0.1:3004 operator@133.18.180.180
 
 `mc-auth-db-password` を足すと、起動の前に `mc-whitelist-auth-db-role.service` が DB にスーパーユーザーでない
 ロール `mca_app`（CREATEDB も CREATEROLE もなし）を作り、パスワードを設定し、`mca_` テーブルの持ち主にします。
-アプリは `DB_URL` の接続先はそのままで、ユーザーだけ `mca_app` に替えてつなぎます。アプリが乗っ取られても、
-`COPY ... PROGRAM` や DB 全体には届きません。`DB_URL` のスーパーユーザーは、バックアップ（`pg_dump`）と
-このロールの設定にだけ使います。パスワードを替えるときは sops の値を替えてデプロイするだけです。
+このときアプリのコンテナには `mc-whitelist-auth_env`（スーパーユーザーの `DB_URL`）を渡しません。
+アプリが受け取るのは、資格情報のない `DB_URL=postgresql://mca_app@<dbAddress>` と、`mca_app` のパスワードのファイルだけです
+（`dbAddress` の既定は `mc-whitelist-db.ts.home.arpa:5432/defaultdb?sslmode=disable`）。アプリが乗っ取られても、
+スーパーユーザーのパスワードは手に入らず、`COPY ... PROGRAM` や DB 全体には届きません。ロールの設定は
+`podman exec mc-whitelist-db psql`（コンテナの中のローカル接続）で行い、バックアップ（`pg_dump`）も DB のコンテナ側で行います。
+パスワードを替えるときは sops の値を替えてデプロイするだけです。`mc-auth-db-password` がないあいだは、
+これまでどおりスーパーユーザーの `DB_URL` でつなぎ、デプロイ時に警告が出ます。
+
+確かめ方（デプロイ後）：`sudo podman inspect mc-whitelist-auth --format '{{range .Config.Env}}{{println .}}{{end}}' | grep DB_URL`
+が `postgresql://mca_app@…` だけで、パスワードを含まないこと。
 
 既存の `mc-whitelist-auth_env` には、前のアプリ用の `BETTER_AUTH_SECRET`、`BETTER_AUTH_URL`、`PUBLIC_BASE_URL`、
 `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET`、`ADMIN_EMAIL_ALLOWLIST`、`AUTHZ_API_TOKEN` が残っているかもしれません。
-新しいアプリは使いませんが、コンテナの環境変数には入ってしまいます。`DB_URL` の 1 行だけにしてください：
+新しいアプリは使いません。`mc-auth-db-password` を入れればコンテナには渡りませんが、念のため `DB_URL` の 1 行だけにしてください：
 
 ```sh
 ./bin/secret-edit.sh mc-whitelist-auth
