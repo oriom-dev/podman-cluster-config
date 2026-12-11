@@ -20,12 +20,12 @@ in
   ];
 
   # Minecraft servers of oriom.minecraft.servers with node = "home-desktop"
-  # (containers/mc-paper). They start only once the owner has added the forwarding
-  # secret (listed below) and accepted the EULA (oriom.minecraft.acceptEula).
+  # (containers/mc-paper), behind the forwarding secret and the EULA
+  # (oriom.minecraft.acceptEula).
   services.mc-paper.enable = true;
-  services.mc-paper.secrets = [ ];
-  # Daily world snapshots; enable with the backup secrets (containers/mc-paper/README.md).
-  services.mc-paper.backup.enable = false;
+  services.mc-paper.secrets = [ "mc-velocity-forwarding-secret" ];
+  # Daily world snapshots (containers/mc-paper/README.md).
+  services.mc-paper.backup.enable = true;
 
   virtualisation.hypervGuest.enable = true;
 

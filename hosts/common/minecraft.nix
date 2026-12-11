@@ -22,9 +22,9 @@
       hosts = [ "mc.tompedia.jp" ];
       methods = [ "google-workspace" ];
       google = {
-        # Set to the OAuth client ID once the owner creates it (README); the secret
-        # goes in sops as mc-auth-google-client-secret-tompedia.
-        clientId = null;
+        # The OAuth client ID is public; its secret is in sops as
+        # mc-auth-google-client-secret-tompedia.
+        clientId = "194313007287-clgvt3dtdjaijt0bekpm5j4sli3gkfho.apps.googleusercontent.com";
         hostedDomain = "tompedia.jp";
         # Shared or group-like accounts that must not sign in are kept on the admin page
         # (mc-whitelist-auth README), not here.

@@ -33,16 +33,20 @@ in
   services.jpost-api.enable = true;
   services.mc-whitelist-auth.enable = true;
   # Sign-in sites served by Caddy. mc.tompedia.jp is published with the owner's OK
-  # (2026-12-11). List secrets as the owner adds them (containers/mc-whitelist-auth/README.md).
+  # (2026-12-11). Secrets: containers/mc-whitelist-auth/README.md.
   services.mc-whitelist-auth.publicTenants = [ "oriom" "tompedia" ];
-  services.mc-whitelist-auth.secrets = [ ];
-  # Minecraft proxy (containers/mc-velocity). Stays stopped until the owner has added
-  # its secrets and listed them here; 25565 is open (oriom.minecraft.proxy.openFirewall).
+  services.mc-whitelist-auth.secrets = [
+    "mc-auth-authz-token"
+    "mc-auth-admin-token"
+    "mc-auth-db-password"
+    "mc-auth-google-client-secret-tompedia"
+  ];
+  # Minecraft proxy (containers/mc-velocity); 25565 is open
+  # (oriom.minecraft.proxy.openFirewall).
   services.mc-velocity.enable = true;
-  services.mc-velocity.secrets = [ ];
-  # Off-host copy of the world snapshots, pulled from home-desktop. Enable once the
-  # owner has added mc-backup-restic-password and mc-backup-rest-password.
-  services.mc-paper.backup.pull.enable = false;
+  services.mc-velocity.secrets = [ "mc-velocity-forwarding-secret" "mc-auth-authz-token" ];
+  # Off-host copy of the world snapshots, pulled from home-desktop.
+  services.mc-paper.backup.pull.enable = true;
   services.mosimo-pds.enable = true;
   services.happyview.enable = true; # with its BSAF sidecar
   services.mosimo-web.enable = true;
