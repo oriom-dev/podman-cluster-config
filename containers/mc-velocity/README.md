@@ -135,6 +135,15 @@ Minecraft の status ping を打ちます。結果は `/run/mc-status/status` �
 ログに出します（`journalctl -u mc-status`）。`./bin/vps-status.sh` も、この内容を `mc_` で始まる行で出します。
 desktop が止まっていてもユニットは失敗にしません（失敗するとデプロイが止まるため）。
 
+プレイヤーの IP アドレス：Velocity は接続と切断を、接続元の IP アドレスつきでジャーナルに書きます
+（`log-player-connections`、`enable-player-address-logging`）。荒らしの調査に使うためです。保存期間は VPS の journald の
+設定（今は既定：ディスクの 10% まで、古いものから消える）に従います。tompedia の人には、入るときに
+「接続元の IP アドレスを記録します」と伝えてください。短くしたいときは `services.journald.extraConfig` の
+`MaxRetentionSec=` で決めます（決めていません）。
+
+`onlineMode = false` は VM テストのためだけの設定です。`openFirewall = true` と一緒にすると、ビルドがエラーで止まります
+（誰でも好きな名前と UUID で入れてしまうため）。
+
 ## メモリ
 
 - VPS：Velocity は上限 512 MiB（ヒープ 320 MiB）。空きは約 1.98 GiB（2026-12-11 時点）なので収まります。
@@ -175,6 +184,20 @@ nix build .#vmTests.mc-proxy -L     # 3 台の VM（KVM が要る）
 行くこと（Paper に UUID が届く＝modern forwarding）、別の団体のホストでは入れないこと、接続中の失効で切れること、
 Velocity を通らない直接の接続を Paper が断ること、tailnet でない口ではポートが閉じていること、status ping、
 IPv4・IPv6 での待ち受け。online-mode とバックアップは VM では確かめていません（Mojang と restic のサーバーが要るため）。
+
+## 残っていること（レビュー 2026-12-11 のあと）
+
+- ロビーの看板は作っていません（Paper のプラグインが要る）。代わりにクリックできるチャットのメニュー、`/server`
+  （同じ団体のサーバーだけ）、`/lobby` で移ります。
+- Headscale の ACL のポートは手で書いています（レジストリから作っていません）。サーバーを足すときは
+  `containers/mc-paper/README.md` の手順で直します。レジストリと ACL を `nix flake check` で突き合わせるのは、あとで。
+- VM テストにないもの：tompedia の人が `/server oriom-main` を打つケース（コードでは `/server` の一覧と、移動前の
+  `server` つきの再認可の 2 か所で止めています）、online-mode、バックアップの実行、ViaVersion での古いクライアント。
+  デプロイの前に手で確かめます（レビューの「デプロイ前に手で確かめること」）。
+- 30 秒ごとの再確認で認可 API がエラーのときは、接続を保ちます（ログインとサーバー移動は拒否）。認証サービスが
+  止まっているあいだは失効が効きません（`containers/mc-whitelist-auth/README.md` の「失効の効き方」）。
+- Netty のネイティブの転送は、`/tmp` が noexec なので使わず、Java の NIO で動きます（差は小さい）。
+- tompedia のロビーは、メモリに余裕ができたら足します。
 
 ## あとで：ノードを増やして、落ちたら切り替える
 

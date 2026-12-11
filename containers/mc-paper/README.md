@@ -9,9 +9,12 @@
 
 - イメージは Nix で作ります（`package.nix`）。nixpkgs の paperclip jar を、ビルドのときに一度だけ動かして
   Mojang のサーバー jar とライブラリを取り、当てておきます（固定出力のハッシュで固定）。実行中は何も取りません。
-- host ネットワーク。ゲームのポートは `firewall.nix` が tailscale0 にだけ開きます。RCON のポート
-  （`rconPort`、既定はゲームのポート + 10000）は開けません。RCON のパスワードは起動のたびに作り直します
-  （`/run/mc-paper/<名前>/rcon-password`、root とサーバーだけが読める）。
+- host ネットワーク。ゲームのポートと RCON は、`0.0.0.0` ではなくノードの tailnet のアドレス
+  （`oriom.minecraft.nodeAddresses.<node>`、`server-ip`）でだけ待ちます。起動の前に、そのアドレスが付くまで最大 3 分待ちます。
+  ゲームのポートは `firewall.nix` が tailscale0 にだけ開き、RCON のポート（`rconPort`、既定はゲームのポート + 10000）は
+  ファイアウォールでも ACL でも開けません。届くのはノード自身（バックアップ）からだけです。
+  RCON のパスワードは起動のたびに作り直します（`/run/mc-paper/<名前>/rcon-password`、root とサーバーだけが読める）。
+  将来 tailscale0 を信頼するインターフェース（`trustedInterfaces`）にすると、tailnet から RCON に届くので、そのときは見直します。
 - offline-mode で、Velocity の modern forwarding だけを受けます（`paper-global.yml` の `proxies.velocity`）。
   秘密が合わない接続は Paper が切ります。
 - 設定（`server.properties`、`paper-global.yml` など）は、起動のたびに Nix から tmpfs（`/run/paper`）に書きます。
@@ -26,9 +29,18 @@
 
 - **home-desktop：** 毎日 04:00 JST。動いているサーバーごとに RCON で `save-off` → `save-all flush`、
   全サーバーの `dataDir` を restic でスナップショット、最後に `save-on`（失敗しても必ず戻す）。
-  保存先は home-desktop の restic REST サーバー（`containers/backup-receiver`、`/srv/data/restic/minecraft`）で、
+  保存先は home-desktop の restic REST サーバー（`containers/backup-receiver`、`/srv/data/restic/minecraft/worlds`）で、
   ユーザー `minecraft` です。追記だけなので、home-desktop からは消せません。古いものを消す（prune）のは、
   VPS 側のコピーだけです。
+  - **home-desktop 側は増え続けます**（`/srv/data`、HDD）。年に 1 回（または残りが 100 GiB を切ったら）、オーナーが手で刈り込みます。
+    VPS のコピーが新しいことを確かめてから、home-desktop で REST サーバーを通さずにリポジトリを直接開きます：
+
+    ```sh
+    sudo restic -r /srv/data/restic/minecraft/worlds snapshots          # パスワードは mc-backup-restic-password
+    sudo restic -r /srv/data/restic/minecraft/worlds forget --keep-daily 7 --keep-weekly 8 --keep-monthly 12 --prune
+    ```
+
+    REST サーバーの append-only の設定はそのままにします（家の側から消せるのは、手元で直接開いたときだけ）。
 - **オフサイト（VPS）：** 毎日 06:00 JST。VPS が home-desktop から取りに行き（`restic copy`）、
   `/var/lib/backup/restic-minecraft` に置きます。7 日・8 週・12 か月を残します。
   - オーナーは「オフサイト（`containers/backup/offsite.nix` の行き先）にも」と決めました。offsite.nix の行き先は
