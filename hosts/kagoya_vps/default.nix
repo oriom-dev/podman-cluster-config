@@ -47,11 +47,15 @@ in
   # services.timep-app.secrets = [ "timep-internal-key" ] once it is in its secrets.yaml.
   services.timep-app.enable = true;
   services.timep-app.public = false;
-  # Mail (Stalwart), stage 1.5: sends for oriom.dev, receives only what the Cloudflare
-  # Email Worker forwards to in.oriom.dev. Opens 25 and 465 (owner's OK, 2026-12-11).
-  # Set directInbound = true when the MX moves here.
+  # Mail (Stalwart), stage 2: receives oriom.dev directly once its MX points to
+  # mail.oriom.dev (owner's decision, 2026-12-11; README). Opens 25 and 465 (owner's
+  # OK, 2026-12-11).
   services.oriom-mail.enable = true;
+  services.oriom-mail.directInbound = true;
   services.oriom-mail.secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" ];
+  # Copy received mail (not spam) to the owner's Gmail while moving: add
+  # "mail-copy-to" to secrets.yaml and to the list above, then set this (README).
+  services.oriom-mail.gmailCopy.enable = false;
   services.oriom-mail.sourceAddresses = {
     ipv4 = publicIPv4;
     ipv6 = publicIPv6;
