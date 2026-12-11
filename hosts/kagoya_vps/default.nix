@@ -56,6 +56,9 @@ in
   # Copy received mail (not spam) to the owner's Gmail while moving (owner's
   # decision, 2026-12-11; README).
   services.oriom-mail.gmailCopy.enable = true;
+  # A regular admin account exists in Stalwart (owner, 2026-12-11). mail-admin-secret
+  # stays in secrets.yaml and in the list above: set this back to true to recover.
+  services.oriom-mail.fallbackAdmin = false;
   services.oriom-mail.sourceAddresses = {
     ipv4 = publicIPv4;
     ipv6 = publicIPv6;
