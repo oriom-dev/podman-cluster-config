@@ -24,6 +24,10 @@
 # - a DMARC aggregate report to postmaster@oriom.dev is parsed (management API) and
 #   still delivered to the mailbox;
 # - an authenticated submission on 465 to oriom.dev is delivered locally;
+# - adminTailnet: the sidecar container starts with its secret and reaches Stalwart's
+#   admin listener (127.0.0.1:8181, loopback only); URLs in responses follow the
+#   listener (tailnet name on 8181, mail.oriom.dev on 8180). tailscaled itself cannot
+#   run offline: a stand-in image takes the sidecar's place;
 # - stalwart-export.service writes a dump and starts Stalwart again;
 # - no configuration errors in the log (Sieve, DKIM keys, certificate).
 { pkgs, lib, inputs, ... }:
@@ -45,6 +49,7 @@ let
       echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
       # A block scalar on purpose: the value ends with a newline.
       echo 'mail-copy-to: |'; echo '  ${copyTo}'
+      echo 'mail-admin-ts-env: TS_AUTHKEY=tskey-auth-test-not-real'
     } > plain.yaml
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
       --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
@@ -217,6 +222,21 @@ let
   '';
 
   caddyCurl = "curl -sk --resolve mail.oriom.dev:443:127.0.0.1";
+  # Stand-in for the tailscale image (offline VM): same container options, Python
+  # to probe the network from inside the sidecar's namespace.
+  probeImage = pkgs.dockerTools.buildImage {
+    name = "localhost/mail-admin-ts-probe";
+    tag = "test";
+    copyToRoot = pkgs.buildEnv { name = "probe-root"; paths = [ pkgs.python3 pkgs.coreutils ]; pathsToLink = [ "/bin" ]; };
+    config.Cmd = [ "sleep" "infinity" ];
+  };
+  probe = pkgs.writeText "probe.py" ''
+    import json, os, urllib.request
+    out = {"authkey": os.environ.get("TS_AUTHKEY", "").startswith("tskey-auth-")}
+    with urllib.request.urlopen("http://127.0.0.1:8181/.well-known/oauth-authorization-server", timeout=10) as r:
+        out["issuer"] = json.load(r).get("issuer")
+    print(json.dumps(out))
+  '';
 in
 pkgs.testers.runNixOSTest {
   name = "mail";
@@ -243,6 +263,12 @@ pkgs.testers.runNixOSTest {
       caddyLocalCerts = true;
       sourceAddresses = { ipv4 = "127.0.0.1"; ipv6 = "::1"; };
       outboundIPv6 = true;
+      adminTailnet.enable = true;
+    };
+    virtualisation.oci-containers.containers.mail-admin-ts = {
+      image = lib.mkForce "localhost/mail-admin-ts-probe:test";
+      imageFile = probeImage;
+      volumes = [ "${probe}:/probe.py:ro" ];
     };
 
     # No Internet in the VM: every DNS lookup (SPF, DKIM, DMARC, iprev, DNSBL) would
@@ -272,7 +298,7 @@ pkgs.testers.runNixOSTest {
     sops.age.keyFile = "/var/lib/sops-test/key.txt";
     sops.age.sshKeyPaths = [ ];
     sops.gnupg.sshKeyPaths = [ ];
-    sops.secrets = lib.genAttrs [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" ]
+    sops.secrets = lib.genAttrs [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" "mail-admin-ts-env" ]
       (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
   };
 
@@ -441,6 +467,22 @@ pkgs.testers.runNixOSTest {
         conf = mail.succeed(f"cat {cfgfile}")
         assert 'ip-lookup = "ipv6_then_ipv4"' in conf and '"::1"' in conf, conf
         mail.wait_until_succeeds("mailtest list | grep -q outgoing-local", timeout=60)
+
+    with subtest("adminTailnet: sidecar, admin listener and URLs"):
+        mail.wait_for_open_port(8181)
+        ss = mail.succeed("ss -ltnH")
+        assert "127.0.0.1:8181" in ss and "*:8181" not in ss and "0.0.0.0:8181" not in ss, ss
+        mail.wait_for_unit("podman-mail-admin-ts.service")
+        mail.succeed("test \"$(stat -c %a /run/secrets/mail-admin-ts-env)\" = 400")
+        mail.wait_until_succeeds("podman exec mail-admin-ts true", timeout=60)
+        r = json.loads(mail.succeed("podman exec mail-admin-ts python3 /probe.py"))
+        print(r)
+        assert r["authkey"], r
+        assert r["issuer"].startswith("https://mail-admin.tailc8f497.ts.net"), r
+        direct = json.loads(mail.succeed("curl -sf http://127.0.0.1:8180/.well-known/oauth-authorization-server"))
+        assert direct["issuer"].startswith("https://mail.oriom.dev"), direct
+        conf = mail.succeed(f"cat {cfgfile}")
+        assert "tskey" not in conf
 
     with subtest("export for restic"):
         mail.succeed("systemctl start stalwart-export.service")

@@ -59,6 +59,9 @@ in
   # A regular admin account exists in Stalwart (owner, 2026-12-11). mail-admin-secret
   # stays in secrets.yaml and in the list above: set this back to true to recover.
   services.oriom-mail.fallbackAdmin = false;
+  # Webadmin on the Tailscale tailnet (svc:mail-admin; owner's OK, 2026-12-11, tailnet
+  # only). Set to true once mail-admin-ts-env is in secrets.yaml (README).
+  services.oriom-mail.adminTailnet.enable = false;
   services.oriom-mail.sourceAddresses = {
     ipv4 = publicIPv4;
     ipv6 = publicIPv6;

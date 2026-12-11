@@ -6,8 +6,12 @@
 #            oriom.dev recipients are refused unless the session is authenticated.
 #   465/tcp  SMTP submission, implicit TLS, public (authentication required).
 #   127.0.0.1:8180  HTTP (JMAP, management, webadmin). Caddy publishes only the JMAP
-#            paths at https://mail.oriom.dev; the rest is reached over SSH or the
-#            tailnet (`ssh -L 8180:127.0.0.1:8180`).
+#            paths at https://mail.oriom.dev; the rest is reached over SSH
+#            (`ssh -L 8180:127.0.0.1:8180`).
+#   127.0.0.1:8181  HTTP, the same service for the webadmin on the operator's Tailscale
+#            tailnet (`adminTailnet`): a userspace tailscaled container hosts the
+#            Tailscale Service svc:mail-admin (https://mail-admin.<tailnet>.ts.net) and
+#            proxies to this port only. Not on the Internet.
 #
 # TLS: one certificate for mail.oriom.dev from security.acme (HTTP-01, the challenge
 # served by Caddy from the acme webroot); Caddy and Stalwart both use it. Stalwart
@@ -54,6 +58,17 @@ let
     in
     builtins.replaceStrings [ "# @gmail-copy@\n" ]
       [ (if cfg.gmailCopy.enable then copy else "") ] base;
+
+  ts = cfg.adminTailnet;
+  adminHost = "${lib.removePrefix "svc:" ts.service}.${ts.tailnetDomain}";
+  # tailscaled terminates TLS with the Service's certificate (issued by Tailscale) and
+  # proxies plain HTTP to Stalwart's admin listener.
+  adminServe = pkgs.writeTextDir "serve.json" (builtins.toJSON {
+    Services.${ts.service} = {
+      TCP."443".HTTPS = true;
+      Web."${adminHost}:443".Handlers."/".Proxy = "http://127.0.0.1:${toString ts.port}";
+    };
+  });
 
   dkimHeaders = [ "From" "To" "Cc" "Date" "Subject" "Message-ID" "Reply-To"
     "In-Reply-To" "References" "MIME-Version" "Content-Type" ];
@@ -209,6 +224,38 @@ in
       '';
     };
 
+    adminTailnet = {
+      enable = lib.mkEnableOption ''
+        the webadmin and management API on the operator's Tailscale tailnet, through a
+        Tailscale Service hosted by a userspace tailscaled sidecar (as for
+        cluster-dashboard). Needs the mail-admin-ts-env secret (TS_AUTHKEY=...)'';
+      service = lib.mkOption {
+        type = lib.types.strMatching "svc:[a-z0-9-]+";
+        default = "svc:mail-admin";
+        description = "Tailscale Service the sidecar hosts (HTTPS on TCP 443).";
+      };
+      tailnetDomain = lib.mkOption {
+        type = lib.types.strMatching "[a-z0-9-]+\\.ts\\.net";
+        default = "tailc8f497.ts.net";
+        description = "MagicDNS suffix of the tailnet; the URL is https://<service>.<tailnetDomain>/.";
+      };
+      hostname = lib.mkOption {
+        type = lib.types.str;
+        default = "mail-admin";
+        description = "Device name of the sidecar in the tailnet.";
+      };
+      tags = lib.mkOption {
+        type = lib.types.listOf (lib.types.strMatching "tag:[a-z0-9-]+");
+        default = [ "tag:svc" ];
+        description = "Tags requested at login; Services can only be hosted by tagged devices.";
+      };
+      port = lib.mkOption {
+        type = lib.types.port;
+        default = 8181;
+        description = "Loopback port of Stalwart's admin HTTP listener (the sidecar's only upstream).";
+      };
+    };
+
     httpPort = lib.mkOption {
       type = lib.types.port;
       default = 8180; # 8080 is headscale
@@ -267,6 +314,10 @@ in
                 bind = [ "127.0.0.1:${toString cfg.httpPort}" ];
                 protocol = "http";
               };
+              admin = lib.mkIf ts.enable {
+                bind = [ "127.0.0.1:${toString ts.port}" ];
+                protocol = "http";
+              };
             };
           };
 
@@ -279,7 +330,11 @@ in
           # Behind Caddy: client addresses from X-Forwarded-For (the HTTP listener is
           # loopback only), and public URLs in the JMAP session object.
           http.use-x-forwarded = true;
-          http.url = "'https://${hostname}'";
+          # URLs Stalwart puts in responses (JMAP session, OAuth for the webadmin
+          # login) follow the listener the request came in on.
+          http.url =
+            if ts.enable then ifElse "listener == 'admin'" "'https://${adminHost}'" "'https://${hostname}'"
+            else "'https://${hostname}'";
 
           # Outgoing reports stay off: no DMARC/TLS aggregate reports and no
           # DKIM/SPF/DMARC failure reports to other domains from a new IP (failure
@@ -440,7 +495,15 @@ in
         format = "yaml";
         mode = "0400"; # read by systemd (LoadCredential) as root
         restartUnits = [ "stalwart.service" ];
-      });
+      }) // lib.optionalAttrs ts.enable {
+        # Tailnet webadmin sidecar (see adminTailnet): TS_AUTHKEY=... for podman.
+        mail-admin-ts-env = {
+          sopsFile = ./secrets.yaml;
+          format = "yaml";
+          mode = "0400";
+          restartUnits = [ "podman-mail-admin-ts.service" ];
+        };
+      };
 
       systemd.services.stalwart = {
         # Measured on 2026-12-11: about 1.9 GiB available on the VPS. A single
@@ -477,6 +540,52 @@ in
           mv "$dir/new" "$dir/data"
         '';
       };
+
+      # Tailnet webadmin sidecar (see adminTailnet).
+      virtualisation.oci-containers.containers.mail-admin-ts = lib.mkIf ts.enable {
+        image = "docker.io/tailscale/tailscale:v1.106.4@sha256:f35eb2bb8142b452a8f3bd04b163406200c3a28cb11437b539efdec9bad23a9c";
+        environment = {
+          TS_HOSTNAME = ts.hostname;
+          TS_USERSPACE = "true";
+          TS_STATE_DIR = "/var/lib/tailscale";
+          TS_AUTH_ONCE = "true";
+          TS_ACCEPT_DNS = "false";
+          TS_SERVE_CONFIG = "/config/serve.json";
+          TS_EXTRA_ARGS = "--advertise-tags=${lib.concatStringsSep "," ts.tags}";
+          # Host network: a random WireGuard port (the host's own tailscaled has
+          # 41641) and containerboot's local endpoint, if ever enabled, on loopback.
+          TS_TAILSCALED_EXTRA_ARGS = "--port=0";
+          TS_LOCAL_ADDR_PORT = "127.0.0.1:9002";
+        };
+        environmentFiles = [ config.sops.secrets.mail-admin-ts-env.path ];
+        volumes = [
+          "/var/lib/mail-admin-ts:/var/lib/tailscale"
+          "${adminServe}:/config:ro"
+        ];
+        extraOptions = [
+          # Stalwart runs natively, so the upstream is the host's loopback. Userspace
+          # tailscaled adds no interface, route or firewall rule, and serve.json
+          # proxies to the admin port only. (pasta, which could forward that one
+          # port into a separate namespace, is refused by rootful podman.)
+          "--network=host"
+          "--read-only"
+          "--tmpfs=/tmp:size=16m"
+          "--cap-drop=ALL"
+          "--security-opt=no-new-privileges"
+          "--pids-limit=128"
+          "--memory=192m"
+          "--cpus=0.5"
+          "--log-driver=journald"
+        ];
+      };
+
+      systemd.services.podman-mail-admin-ts = lib.mkIf ts.enable {
+        after = [ "stalwart.service" ];
+      };
+
+      systemd.tmpfiles.rules = lib.mkIf ts.enable [
+        "d /var/lib/mail-admin-ts 0700 root root -"
+      ];
 
       # Only the two SMTP ports are public (owner's OK, 2026-12-11).
       networking.firewall.allowedTCPPorts = [ 25 465 ];

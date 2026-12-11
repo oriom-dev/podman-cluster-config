@@ -12,7 +12,7 @@ this server receives `oriom.dev` directly, with a catch-all. The earlier stage 1
 |---|---|
 | Host | `kagoya-vps`, systemd unit `stalwart` (no container) |
 | Public ports | 25/tcp SMTP: any `oriom.dev` address from anyone (catch-all through the `@oriom.dev` alias, delivered locally); other domains are refused at RCPT TO (no relay). 465/tcp submission with implicit TLS (authentication required; MAIL FROM and the From header must be one address of the account, and the same. With the catch-all alias every `oriom.dev` address is the account's, so it can send as any of them; other domains are refused). IPv4 and IPv6 (dual-stack sockets). Nothing else is opened |
-| HTTP | `127.0.0.1:8180` only (JMAP, management API, webadmin). Caddy publishes `https://mail.oriom.dev` with `/.well-known/jmap` and `/jmap/*` only; every other path is 404. Webadmin and management: `ssh -L 8180:127.0.0.1:8180 operator@<vps>` |
+| HTTP | `127.0.0.1:8180` only (JMAP, management API, webadmin). Caddy publishes `https://mail.oriom.dev` with `/.well-known/jmap` and `/jmap/*` only; every other path is 404. Webadmin and management: `ssh -L 8180:127.0.0.1:8180 operator@<vps>`, or on the tailnet (`adminTailnet`, below) |
 | TLS | one certificate for `mail.oriom.dev` from `security.acme` (HTTP-01, challenge served by Caddy); Stalwart reads it through systemd credentials and is restarted on renewal |
 | Data | `/var/lib/stalwart` (RocksDB, `stateVersion` 26.05) |
 | Outbound | MX delivery from the fixed addresses `133.18.180.180` and (with `outboundIPv6 = true`) `2406:8c00:0:3462:133:18:180:180`, HELO `mail.oriom.dev`. At most 20 messages per recipient domain per hour and 200 per sender domain per day (mail leaving the server only; excess waits in the queue); DKIM (RSA and Ed25519) for authenticated `oriom.dev` senders, DSNs and Sieve redirects (the Gmail copy) |
@@ -63,6 +63,7 @@ creates or reads it. Names and formats:
 | `mail-dkim-rsa` | PEM from `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048` |
 | `mail-dkim-ed25519` | PEM from `openssl genpkey -algorithm ed25519` |
 | `mail-copy-to` | optional: the Gmail address for the Gmail copy (one address, nothing else) |
+| `mail-admin-ts-env` | only with `adminTailnet.enable`: one line `TS_AUTHKEY=tskey-auth-...` (see "Webadmin on the tailnet"). Not listed in `services.oriom-mail.secrets` |
 
 1. Edit with `./bin/secret-edit.sh mail` (first time:
    `nix develop -c sops --config .sops.yaml containers/mail/secrets.yaml`). PEM keys as
@@ -154,6 +155,60 @@ Over `ssh -L 8180:127.0.0.1:8180 operator@<vps>`, webadmin at
      the file (or be removed from `services.oriom-mail.secrets`).
    - To recover without a working administrator, set it back to `true` and deploy.
 
+## Webadmin on the tailnet (owner)
+
+`services.oriom-mail.adminTailnet.enable = true;` puts the webadmin and the management
+API on the operator's Tailscale tailnet as the Tailscale Service `svc:mail-admin`:
+**https://mail-admin.tailc8f497.ts.net/login**. Not on the Internet; JMAP stays at
+`https://mail.oriom.dev` through Caddy, and `ssh -L` (Setup above) keeps working as the
+fallback.
+
+How it works, as for `cluster-dashboard`: a container `mail-admin-ts` runs tailscaled in
+userspace mode, tagged `tag:svc`, and serves HTTPS with the Service's Tailscale
+certificate. It proxies to a second Stalwart HTTP listener, `127.0.0.1:8181`, and to
+nothing else. The container uses the host network (Stalwart is native, so its
+listener is on the host's loopback); in userspace mode tailscaled adds no interface,
+route or firewall rule, and picks a random WireGuard port (`--port=0`). URLs Stalwart writes into responses
+(login/OAuth, JMAP session) use the tailnet name on that listener and
+`https://mail.oriom.dev` on 8180. The host's own tailscaled (Headscale) and its ACL are
+not involved. About 25–40 MB of memory (cluster-dashboard-ts uses about 26 MB; limit
+192 MB).
+
+1. Tailscale admin console, Access controls (policy file). The same entries as
+   `svc:dashboard`; `tag:svc` already exists. Who may reach it is decided by the
+   grant: the narrowest sensible source is the owner's own devices (for example
+   `tag:host`, or the owner's login instead of a tag):
+
+   ```json
+   "grants": [
+     {"src": ["tag:host", "tag:mobile"], "dst": ["svc:mail-admin"], "ip": ["tcp:443"]}
+   ],
+   "autoApprovers": {
+     "services": {"svc:mail-admin": ["tag:svc"]}
+   }
+   ```
+
+2. Services page: define `svc:mail-admin` with port `tcp:443`. HTTPS certificates must
+   be enabled for the tailnet (already on for the dashboard; the name
+   `mail-admin.tailc8f497.ts.net` appears in public certificate transparency logs).
+3. Keys page: generate an auth key with tag `tag:svc`, not reusable, pre-approved,
+   short expiry (it is used once; the state in `/var/lib/mail-admin-ts` keeps the
+   node logged in). Interactive login does not work for this container.
+4. `./bin/secret-edit.sh mail`, add one line (the whole value on it, no quotes needed):
+
+   ```yaml
+   mail-admin-ts-env: TS_AUTHKEY=tskey-auth-...
+   ```
+
+5. `services.oriom-mail.adminTailnet.enable = true;` in `hosts/kagoya_vps/default.nix`,
+   commit both and deploy. Check: `systemctl status podman-mail-admin-ts`, the device
+   `mail-admin` in the admin console hosting `svc:mail-admin`, and the URL above from a
+   device the grant allows (others get no connection). Log in with the Stalwart
+   administrator account, as over `ssh -L`.
+
+Off: `adminTailnet.enable = false;` and deploy (remove the device in the admin console
+and `/var/lib/mail-admin-ts` if it is not coming back).
+
 ## Switch the MX (owner)
 
 After the setup above, and after SPF and DKIM are published:
@@ -186,7 +241,10 @@ exist and lands in `未登録` (or `Categories/test`); `--to x@example.net` is r
 `dkim=pass` and `spf=pass` in its headers (or use mail-tester.com).
 
 "X-Forwarded-For header is missing" in the journal comes from direct requests to
-127.0.0.1:8180 (SSH tunnel, health checks) and can be ignored.
+127.0.0.1:8180 (SSH tunnel, health checks) and can be ignored. Requests over the
+tailnet (8181) carry it: tailscaled sets X-Forwarded-For to the client's tailnet
+address (and drops one the client sent), so Stalwart logs and rate-limits by that
+address.
 
 ## Roll back
 
@@ -266,6 +324,7 @@ keeps them for `reportAnalysis.retention` (default 30 days).
 | `greylist` | `null` (off) | e.g. `"30d"`: the first message of each sender/recipient pair gets a 4xx and is accepted when the sender retries. Off because it delays one-time codes and first mails by the sender's retry interval (often 5–30 minutes); turn on if spam gets through the filter |
 | `outboundIPv6` | `false` | deliver over IPv6 too (after the IPv6 PTR and the SPF) |
 | `fallbackAdmin` | `true` | the `admin` fallback account |
+| `adminTailnet.enable` | `false` | webadmin and management API at `https://mail-admin.<tailnet>.ts.net` (above); needs `mail-admin-ts-env` |
 
 ## Still to do after the deploy
 
