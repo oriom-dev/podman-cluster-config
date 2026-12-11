@@ -136,6 +136,13 @@
           pkgs = nixpkgs.legacyPackages.${hostSystem};
           inherit (nixpkgs) lib;
         };
+        # containers/mc-whitelist-auth and its PostgreSQL behind Caddy, with the real
+        # tenant registry (1 QEMU VM; needs KVM; a few minutes).
+        mc-whitelist-auth = import ./tests/mc-whitelist-auth.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+          inherit inputs;
+        };
         # containers/timep-ingest with and without its secrets (2 QEMU VMs; needs
         # KVM; about 5 minutes after the collector is built).
         timep-ingest = import ./tests/timep-ingest.nix {
