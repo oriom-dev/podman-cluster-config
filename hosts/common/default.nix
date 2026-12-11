@@ -4,6 +4,7 @@
     ../../modules/container-policy.nix
     ../../modules/nix-generation-gc.nix
     ../../modules/tailscale-watchdog.nix
+    ./minecraft.nix
   ];
 
   nix.settings = {
