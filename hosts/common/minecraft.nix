@@ -73,11 +73,14 @@
     tompedia-main = { tenants = [ "tompedia" ]; role = "main"; node = "home-desktop"; port = 25612; memory = "2560m"; motd = "Tompedia"; };
   };
 
-  # Velocity on the VPS, IPv4 and IPv6 (dual stack). The port stays closed until the
-  # owner approves publishing it.
+  # The owner accepted the Minecraft EULA (https://aka.ms/MinecraftEULA) on 2026-12-11.
+  oriom.minecraft.acceptEula = true;
+
+  # Velocity on the VPS, IPv4 and IPv6 (dual stack). Published on the Internet with the
+  # owner's OK (2026-12-11); it only listens once its secrets are in.
   oriom.minecraft.proxy = {
     node = "kagoya-vps";
     port = 25565;
-    openFirewall = false;
+    openFirewall = true;
   };
 }

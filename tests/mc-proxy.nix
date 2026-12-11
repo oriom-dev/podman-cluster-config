@@ -83,6 +83,7 @@ let
       acceptEula = true; # test only
       proxy = {
         onlineMode = false; # no Mojang in the VM
+        openFirewall = lib.mkForce false; # refused with onlineMode = false; opened below
         recheckSeconds = 5;
       };
     };

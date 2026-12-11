@@ -87,17 +87,16 @@ VM テストだけ false）です。Paper は Velocity の modern forwarding し
 秘密がそろうまで、Velocity と Paper は起動しません。`mc-velocity-not-ready` と `mc-paper-not-ready` のユニットが、
 何が足りないかをログに出します。
 
-## オーナーの OK が要るもの
+## オーナーの OK が要るもの（2026-12-11 に 4 つとも OK）
 
 | | 何 | どこ | いま |
 |---|---|---|---|
-| 🔓 | 25565（TCP、IPv4・IPv6）をインターネットに開ける | `oriom.minecraft.proxy.openFirewall`（`hosts/common/minecraft.nix`） | `false` |
-| 🧱 | home-desktop の tailscale0 で 25601・25602・25612 を開ける | `containers/mc-paper/firewall.nix` | このブランチに入っている（別コミット） |
-| 🧱 | Headscale の ACL に tag:ingress → tag:worker:25601,25602,25612 を足す | `containers/headscale/acl.hujson` | このブランチに入っている（別コミット） |
-| 📜 | Minecraft の EULA（https://aka.ms/MinecraftEULA）に同意する | `oriom.minecraft.acceptEula` | `false`（Paper は起動しない） |
+| 🔓 | 25565（TCP、IPv4・IPv6）をインターネットに開ける | `oriom.minecraft.proxy.openFirewall`（`hosts/common/minecraft.nix`） | `true`（OK 済み） |
+| 🧱 | home-desktop の tailscale0 で 25601・25602・25612 を開ける | `containers/mc-paper/firewall.nix` | 入っている（OK 済み） |
+| 🧱 | Headscale の ACL に tag:ingress → tag:worker:25601,25602,25612 を足す | `containers/headscale/acl.hujson` | 入っている（OK 済み） |
+| 📜 | Minecraft の EULA（https://aka.ms/MinecraftEULA）に同意する | `oriom.minecraft.acceptEula` | `true`（2026-12-11 に同意） |
 
-ファイアウォールと ACL のコミットは、デプロイすると効きます。マージの前に OK をもらってください。
-25565 は、OK のあとで `openFirewall = true` にしてデプロイします。
+どれもデプロイすると効きます。Velocity と Paper は、秘密情報がそろうまで起動しません（25565 は開いていても誰も待っていない）。
 
 ## デプロイと確認
 

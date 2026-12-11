@@ -240,11 +240,11 @@ sudo systemctl restart mc-whitelist-auth-db-role podman-mc-whitelist-auth   # �
 
 ## 公開のスイッチ
 
-- `services.mc-whitelist-auth.publicTenants = [ "oriom" ];`（mc.oriom.dev は前から公開）。
-- **mc.tompedia.jp はまだ公開していません。** オーナーの OK のあと、`"tompedia"` を足してデプロイします。
-  Caddy が初回アクセスで証明書を取ります（DNS が先に正しく引けること。次の節）。
+- `services.mc-whitelist-auth.publicTenants = [ "oriom" "tompedia" ];`（mc.oriom.dev は前から、mc.tompedia.jp は
+  2026-12-11 のオーナーの OK で公開）。Caddy が初回アクセスで証明書を取ります（DNS が先に正しく引けること。次の節）。
+  Google のクライアント ID と秘密が入るまで、tompedia のページは「準備中」と出ます。
 - 25565（Velocity）は `oriom.minecraft.proxy.openFirewall`（hosts/common/minecraft.nix）で開けます。
-  いまは `false` です。段階 C で Velocity を入れ、オーナーの OK をもらってから `true` にします。
+  2026-12-11 のオーナーの OK で `true` にしました。
   NixOS のファイアウォールは IPv4 と IPv6 の両方に効くので、1 か所で両方開きます。
 
 ## IPv4 / IPv6（デュアルスタック）

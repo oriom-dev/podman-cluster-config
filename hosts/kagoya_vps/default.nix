@@ -32,14 +32,12 @@ in
   services.cluster-hello.enable = true;
   services.jpost-api.enable = true;
   services.mc-whitelist-auth.enable = true;
-  # Sign-in sites served by Caddy. mc.oriom.dev was already public; add "tompedia"
-  # (mc.tompedia.jp) only after the owner's OK. List secrets as the owner adds them
-  # (containers/mc-whitelist-auth/README.md).
-  services.mc-whitelist-auth.publicTenants = [ "oriom" ];
+  # Sign-in sites served by Caddy. mc.tompedia.jp is published with the owner's OK
+  # (2026-12-11). List secrets as the owner adds them (containers/mc-whitelist-auth/README.md).
+  services.mc-whitelist-auth.publicTenants = [ "oriom" "tompedia" ];
   services.mc-whitelist-auth.secrets = [ ];
   # Minecraft proxy (containers/mc-velocity). Stays stopped until the owner has added
-  # its secrets and listed them here; 25565 stays closed until
-  # oriom.minecraft.proxy.openFirewall (owner's OK).
+  # its secrets and listed them here; 25565 is open (oriom.minecraft.proxy.openFirewall).
   services.mc-velocity.enable = true;
   services.mc-velocity.secrets = [ ];
   # Off-host copy of the world snapshots, pulled from home-desktop. Enable once the
