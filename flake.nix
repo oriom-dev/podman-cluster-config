@@ -32,7 +32,7 @@
     # The webmail (static site) served at https://mail.oriom.dev/ (containers/mail).
     # Pinned like timep: move the rev only after a review. Private, fetched over SSH.
     webmail = {
-      url = "git+ssh://git@gitlab.com/oriom/webmail?rev=f7d7e0bfe978f74356f95528601fd70a4b927245";
+      url = "git+ssh://git@gitlab.com/oriom/webmail?rev=89139b57cc60322c0401f6529d6a4d01b6eae916";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
