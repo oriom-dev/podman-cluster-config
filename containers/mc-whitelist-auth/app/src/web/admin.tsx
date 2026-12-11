@@ -4,12 +4,15 @@ import type { Child } from 'hono/jsx';
 import type { Config, Tenant } from '../config.ts';
 import type { Db } from '../db.ts';
 import {
+  addDenyEmail,
   cancelInvite,
   issueInvite,
   listAudit,
+  listDenyEmails,
   listInvites,
   listLinks,
   listUsers,
+  removeDenyEmail,
   revokeLink,
   revokeTenant,
   revokeUser,
@@ -164,7 +167,12 @@ export const adminApp = (db: Db, cfg: Config) => {
   app.get('/t/:tenant', async (c) => {
     const t = tenantOf(c);
     if (!t) return c.notFound();
-    const [links, users, invites] = await Promise.all([listLinks(db, t.id), listUsers(db, t.id), listInvites(db, t.id)]);
+    const [links, users, invites, denied] = await Promise.all([
+      listLinks(db, t.id),
+      listUsers(db, t.id),
+      listInvites(db, t.id),
+      t.google ? listDenyEmails(db, t.id) : Promise.resolve([])
+    ]);
     const notice = c.req.query('notice');
     const now = new Date();
     return c.html(
@@ -289,6 +297,48 @@ export const adminApp = (db: Db, cfg: Config) => {
             </>
           )}
 
+          {t.google && (
+            <>
+              <h2>サインインさせないアドレス（@{t.google.hostedDomain}）</h2>
+              <p>共有アカウントやグループ用のアカウント（団体の代表アドレスなど）は、ここに足すと Google で登録できなくなります。</p>
+              <form method='post' action={`/t/${t.id}/deny`}>
+                <Csrf c={c} />
+                <label>
+                  アドレス <input name='email' type='email' required maxlength={254} />
+                </label>{' '}
+                <label>
+                  メモ <input name='note' maxlength={200} />
+                </label>{' '}
+                <label>
+                  <input type='checkbox' name='revoke' value='1' /> このアドレスの人の今の登録もすぐ失効させる
+                </label>{' '}
+                <button type='submit'>追加</button>
+              </form>
+              <table>
+                <tr>
+                  <th>アドレス</th>
+                  <th>メモ</th>
+                  <th>追加</th>
+                  <th></th>
+                </tr>
+                {denied.map((d) => (
+                  <tr>
+                    <td>{d.email}</td>
+                    <td>{d.note}</td>
+                    <td>{fmtDate(d.created_at)}</td>
+                    <td>
+                      <form method='post' action={`/t/${t.id}/deny/remove`}>
+                        <Csrf c={c} />
+                        <input type='hidden' name='email' value={d.email} />
+                        <button type='submit'>外す</button>
+                      </form>
+                    </td>
+                  </tr>
+                ))}
+              </table>
+            </>
+          )}
+
           <h2>団体全体</h2>
           <form method='post' action={`/t/${t.id}/revoke-all`}>
             <Csrf c={c} />
@@ -350,6 +400,26 @@ export const adminApp = (db: Db, cfg: Config) => {
         </>
       )
     );
+  });
+
+  app.post('/t/:tenant/deny', async (c) => {
+    const t = tenantOf(c);
+    if (!t || !t.google) return c.notFound();
+    const form = await c.req.parseBody();
+    const email = typeof form.email === 'string' ? form.email : '';
+    const note = typeof form.note === 'string' ? form.note : '';
+    const r = await addDenyEmail(db, t, email, note, form.revoke === '1', 'admin');
+    if (!r) return back(c, t, `@${t.google.hostedDomain} のアドレスを入れてください。何も変えていません。`);
+    const msg = r.added ? `${r.email} を追加しました。` : `${r.email} はすでに入っています。`;
+    return back(c, t, r.revoked > 0 ? `${msg}今の登録 ${r.revoked} 件を失効しました。` : msg);
+  });
+
+  app.post('/t/:tenant/deny/remove', async (c) => {
+    const t = tenantOf(c);
+    if (!t || !t.google) return c.notFound();
+    const form = await c.req.parseBody();
+    const ok = await removeDenyEmail(db, t.id, typeof form.email === 'string' ? form.email : '', 'admin');
+    return back(c, t, ok ? '外しました。失効した登録は戻りません（その人がもう一度サインインすれば登録できます）。' : '対象が見つかりません。');
   });
 
   app.post('/t/:tenant/invites/:id/cancel', async (c) => {

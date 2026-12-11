@@ -26,8 +26,8 @@
         # goes in sops as mc-auth-google-client-secret-tompedia.
         clientId = null;
         hostedDomain = "tompedia.jp";
-        # Shared or group-like accounts of tompedia.jp that must not sign in.
-        denyEmails = [ ];
+        # Shared or group-like accounts that must not sign in are kept on the admin page
+        # (mc-whitelist-auth README), not here.
       };
       renewal = { month = 4; day = 1; };
       defaultServer = "tompedia-lobby";

@@ -115,6 +115,19 @@ const MIGRATIONS: string[] = [
     detail jsonb NOT NULL DEFAULT '{}'
   );
   CREATE INDEX mca_audit_at ON mca_audit (at DESC);
+  `,
+  `
+  -- Addresses that may not sign in to a tenant (shared or group-like accounts), kept by
+  -- the owner on the admin page. Stored lower-cased.
+  CREATE TABLE mca_deny_email (
+    tenant_id text NOT NULL,
+    email text NOT NULL CHECK (email = lower(email)),
+    note text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    created_by text NOT NULL,
+    PRIMARY KEY (tenant_id, email)
+  );
+  CREATE INDEX mca_user_email ON mca_user (tenant_id, lower(email));
   `
 ];
 

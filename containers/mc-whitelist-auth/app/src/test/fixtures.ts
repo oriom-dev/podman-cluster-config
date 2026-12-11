@@ -14,7 +14,7 @@ export const TENANTS = {
       name: 'Tompedia',
       hosts: ['mc.tompedia.jp'],
       methods: ['google-workspace'],
-      google: { clientId: 'client-1', hostedDomain: 'tompedia.jp', denyEmails: ['Shared@tompedia.jp'] },
+      google: { clientId: 'client-1', hostedDomain: 'tompedia.jp' },
       renewal: { month: 4, day: 1 },
       maxAccountsPerUser: 2,
       servers: ['tompedia-lobby'],

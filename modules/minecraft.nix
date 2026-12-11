@@ -57,11 +57,6 @@ let
           default = null;
           description = "Google Workspace domain; the ID token's hd claim and the address must match it.";
         };
-        denyEmails = mkOption {
-          type = types.listOf types.str;
-          default = [ ];
-          description = "Addresses of the domain that may not sign in (shared or group-like accounts).";
-        };
       };
       renewal = mkOption {
         type = types.nullOr (types.submodule {

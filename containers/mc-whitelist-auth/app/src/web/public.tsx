@@ -22,6 +22,7 @@ import {
   findPasskey,
   findUsableInvite,
   LinkError,
+  listDenyEmails,
   takeFlow,
   updatePasskeyCounter,
   upsertGoogleUser,
@@ -299,7 +300,7 @@ export const publicApp = (deps: PublicDeps) => {
     const check = google.checkGoogleClaims(claims, {
       nonce: String(flow.data.nonce),
       hostedDomain: t.google.hostedDomain,
-      denyEmails: t.google.denyEmails
+      denyEmails: (await listDenyEmails(db, t.id)).map((r) => r.email)
     });
     if (!check.ok) {
       await audit(db, { tenantId: t.id, actor: 'google', action: 'google_rejected', detail: { reason: check.reason, email: claims.email ?? null } });

@@ -46,7 +46,7 @@ let
         };
         google =
           if lib.elem "google-workspace" t.methods
-          then { inherit (t.google) clientId hostedDomain denyEmails; }
+          then { inherit (t.google) clientId hostedDomain; }
           else null;
         servers = mc.serversOf id;
       })

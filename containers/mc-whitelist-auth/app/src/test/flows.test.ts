@@ -125,6 +125,28 @@ describe('flows', { skip: !url && 'TEST_DATABASE_URL is not set' }, () => {
       body: JSON.stringify(body)
     });
 
+  /** Signs in to the admin port; post() sends a same-origin form with the session's CSRF token. */
+  const adminSession = async () => {
+    const jar = new Jar();
+    const login = await admin.request('http://127.0.0.1:3004/login', {
+      method: 'POST',
+      headers: { host: '127.0.0.1:3004', origin: 'http://127.0.0.1:3004', 'content-type': 'application/x-www-form-urlencoded' },
+      body: 'token=admin-secret'
+    });
+    assert.equal(login.status, 303);
+    jar.store(login);
+    const get = async (path: string) =>
+      (await admin.request(`http://127.0.0.1:3004${path}`, { headers: { host: '127.0.0.1:3004', cookie: jar.header() } })).text();
+    const csrf = /name="csrf" value="([^"]+)"/.exec(await get('/t/oriom'))![1]!;
+    const post = (path: string, form: Record<string, string>) =>
+      admin.request(`http://127.0.0.1:3004${path}`, {
+        method: 'POST',
+        headers: { host: '127.0.0.1:3004', origin: 'http://127.0.0.1:3004', cookie: jar.header(), 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ csrf, ...form }).toString()
+      });
+    return { get, post };
+  };
+
   const issueInviteViaAdmin = async () => {
     const jar = new Jar();
     const login = await admin.request('http://127.0.0.1:3004/login', {
@@ -288,6 +310,8 @@ describe('flows', { skip: !url && 'TEST_DATABASE_URL is not set' }, () => {
   });
 
   it('rejects non-members, deny-listed accounts and a wrong state', async () => {
+    const a = await adminSession();
+    assert.equal((await a.post('/t/tompedia/deny', { email: 'Shared@tompedia.jp', note: 'shared' })).status, 303);
     const consumer = await googleSignIn(P3, 'Carol', { ...member, hd: undefined, email: 'carol@gmail.com', sub: 'g-carol' });
     assert.equal(consumer.status, 403);
     const shared = await googleSignIn(P3, 'Carol', { ...member, email: 'shared@tompedia.jp', sub: 'g-shared' });
@@ -306,6 +330,52 @@ describe('flows', { skip: !url && 'TEST_DATABASE_URL is not set' }, () => {
     );
     const cb = await page('mc.tompedia.jp', '/auth/google/callback?code=c&state=forged', jar);
     assert.equal(cb.status, 400);
+  });
+
+  it('keeps the deny list on the admin page, per tenant, audited, with optional revocation', async () => {
+    const P4 = '44444444-4444-4444-8444-444444444444';
+    const jiro = { hd: 'tompedia.jp', email: 'jiro@tompedia.jp', email_verified: true, sub: 'g-jiro', name: 'Jiro' };
+    assert.equal((await googleSignIn(P4, 'Dave', jiro)).status, 200);
+    const allowed = async () => (await authzJson({ uuid: P4, username: 'Dave', host: 'mc.tompedia.jp' })).allowed;
+    assert.equal(await allowed(), true as never);
+
+    const a = await adminSession();
+    // Only addresses of the tenant's domain; tenants without Google have no list.
+    const wrong = await a.post('/t/tompedia/deny', { email: 'jiro@gmail.com' });
+    assert.match(decodeURIComponent(wrong.headers.get('location')!), /何も変えていません/);
+    assert.equal((await a.post('/t/oriom/deny', { email: 'jiro@tompedia.jp' })).status, 404);
+
+    // Added without revoking: the current link stays until it ends, a new sign-in is refused.
+    const added = await a.post('/t/tompedia/deny', { email: 'Jiro@tompedia.jp', note: 'group account' });
+    assert.match(decodeURIComponent(added.headers.get('location')!), /jiro@tompedia\.jp を追加しました/);
+    assert.equal(await allowed(), true as never);
+    assert.match(await a.get('/t/tompedia'), /jiro@tompedia\.jp<\/td><td>group account/);
+
+    // Added again with "revoke now": the live link ends at once.
+    const again = await a.post('/t/tompedia/deny', { email: 'jiro@tompedia.jp', revoke: '1' });
+    assert.match(decodeURIComponent(again.headers.get('location')!), /1 件を失効/);
+    assert.equal(await allowed(), false as never);
+    const link = (await db.query('SELECT revoke_reason FROM mca_link WHERE mc_uuid = $1', [P4])).rows[0];
+    assert.equal(link.revoke_reason, 'denied_email');
+    const denied = await googleSignIn(P4, 'Dave', jiro);
+    assert.equal(denied.status, 403);
+    assert.match(denied.html, /個人のアカウント/);
+
+    // Removed: the person can sign in again.
+    assert.equal((await a.post('/t/tompedia/deny/remove', { email: 'jiro@tompedia.jp' })).status, 303);
+    assert.equal((await googleSignIn(P4, 'Dave', jiro)).status, 200);
+    assert.equal(await allowed(), true as never);
+
+    const audit = (await db.query("SELECT action, detail FROM mca_audit WHERE action LIKE 'deny_email_%' ORDER BY id")).rows;
+    assert.deepEqual(
+      audit.map((r) => [r.action, r.detail.email, r.detail.revokedLinks ?? null]),
+      [
+        ['deny_email_added', 'shared@tompedia.jp', 0],
+        ['deny_email_added', 'jiro@tompedia.jp', 0],
+        ['deny_email_added', 'jiro@tompedia.jp', 1],
+        ['deny_email_removed', 'jiro@tompedia.jp', null]
+      ]
+    );
   });
 
   it('enforces one owner per player and the per-person account limit', async () => {

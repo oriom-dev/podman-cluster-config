@@ -18,6 +18,7 @@ import {
   rateKey,
   safeEqual
 } from '../util.ts';
+import { parseDenyEmail } from '../service.ts';
 
 
 describe('util', () => {
@@ -117,7 +118,7 @@ describe('config', () => {
     assert.equal(oriom!.passkey.rpId, 'mc.oriom.dev');
     assert.equal(oriom!.renewal, null);
     assert.equal(oriom!.google, null);
-    assert.deepEqual(tompedia!.google, { clientId: 'client-1', hostedDomain: 'tompedia.jp', denyEmails: ['shared@tompedia.jp'] });
+    assert.deepEqual(tompedia!.google, { clientId: 'client-1', hostedDomain: 'tompedia.jp' });
     assert.deepEqual(tompedia!.renewal, { month: 4, day: 1, utcOffsetMinutes: 540, graceDays: 30 });
   });
 
@@ -130,6 +131,7 @@ describe('config', () => {
     assert.throws(bad({ defaultServer: 'nope' }), /defaultServer/);
     assert.throws(() => parseTenants({ tenants: [base, { ...base, id: 'other' }] }), /two tenants/);
     assert.throws(bad({ methods: ['google-workspace'] }), /hostedDomain/);
+    assert.throws(bad({ methods: ['google-workspace'], google: { hostedDomain: 'tompedia.jp', denyEmails: [] } }), /admin page/);
   });
 });
 
@@ -193,5 +195,16 @@ describe('google', () => {
       .setExpirationTime('5m')
       .sign(other.privateKey);
     await assert.rejects(verifyIdToken(forged, 'client-1', keys));
+  });
+});
+
+describe('deny list', () => {
+  it('keeps only addresses of the tenant domain, lower-cased', () => {
+    assert.equal(parseDenyEmail('  General@Tompedia.JP ', 'tompedia.jp'), 'general@tompedia.jp');
+    assert.equal(parseDenyEmail('someone@gmail.com', 'tompedia.jp'), null);
+    assert.equal(parseDenyEmail('a@sub.tompedia.jp', 'tompedia.jp'), null);
+    assert.equal(parseDenyEmail('tompedia.jp', 'tompedia.jp'), null);
+    assert.equal(parseDenyEmail('a b@tompedia.jp', 'tompedia.jp'), null);
+    assert.equal(parseDenyEmail(`${'a'.repeat(250)}@tompedia.jp`, 'tompedia.jp'), null);
   });
 });

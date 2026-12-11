@@ -26,7 +26,7 @@ export type Tenant = {
   origin: string;
   methods: Method[];
   passkey: { rpId: string; rpName: string };
-  google: { clientId: string | null; hostedDomain: string; denyEmails: string[] } | null;
+  google: { clientId: string | null; hostedDomain: string } | null;
   /** null: grants never expire. */
   renewal: Renewal | null;
   maxAccountsPerUser: number;
@@ -104,9 +104,10 @@ export const parseTenants = (raw: unknown): Tenant[] => {
       const hostedDomain = normalizeHost(str(g.hostedDomain, `${id}.google.hostedDomain`)) ?? fail(`${id}: bad hostedDomain`);
       google = {
         clientId: typeof g.clientId === 'string' && g.clientId.length > 0 ? g.clientId : null,
-        hostedDomain,
-        denyEmails: strList(g.denyEmails ?? [], `${id}.google.denyEmails`).map((e) => e.trim().toLowerCase())
+        hostedDomain
       };
+      // The deny list lives in the database and is kept on the admin page.
+      if (g.denyEmails !== undefined) fail(`${id}: google.denyEmails moved to the admin page (mca_deny_email)`);
     }
 
     let renewal: Renewal | null = null;

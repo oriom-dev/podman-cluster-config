@@ -1,6 +1,6 @@
 import type { Config, Tenant } from './config.ts';
 import { tenantByHost } from './config.ts';
-import { audit, type Db, type Queryable, type Tx } from './db.ts';
+import { audit, withTx, type Db, type Queryable, type Tx } from './db.ts';
 import {
   CHALLENGE_CODE_RE,
   newChallengeCode,
@@ -519,6 +519,77 @@ export const cancelInvite = async (db: Db, tenantId: string, inviteId: string, a
 };
 
 export type AuditRow = { at: Date; tenant_id: string | null; actor: string; action: string; detail: unknown };
+
+// ---- deny list -------------------------------------------------------------
+
+const EMAIL_RE = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+$/;
+
+/**
+ * The address as stored on the deny list (trimmed, lower-cased), or null when it is not
+ * an address of the tenant's Google Workspace domain.
+ */
+export const parseDenyEmail = (input: string, hostedDomain: string): string | null => {
+  const email = input.trim().toLowerCase();
+  if (email.length > 254 || !EMAIL_RE.test(email)) return null;
+  return email.slice(email.lastIndexOf('@') + 1) === hostedDomain ? email : null;
+};
+
+export type DenyRow = { email: string; note: string; created_at: Date; created_by: string };
+
+export const listDenyEmails = async (q: Queryable, tenantId: string): Promise<DenyRow[]> =>
+  (
+    await q.query<DenyRow>(
+      'SELECT email, note, created_at, created_by FROM mca_deny_email WHERE tenant_id = $1 ORDER BY email',
+      [tenantId]
+    )
+  ).rows;
+
+/**
+ * Puts an address on the tenant's deny list (no-op if it is already there). With
+ * revokeNow, the live links of people signed in with that address end at once
+ * (reason denied_email); otherwise they last until their expiry or the next revocation.
+ */
+export const addDenyEmail = async (
+  db: Db,
+  tenant: Tenant,
+  input: string,
+  note: string,
+  revokeNow: boolean,
+  actor: string
+): Promise<{ email: string; added: boolean; revoked: number } | null> => {
+  if (!tenant.google) return null;
+  const email = parseDenyEmail(input, tenant.google.hostedDomain);
+  if (!email) return null;
+  return withTx(db, async (tx) => {
+    const ins = await tx.query(
+      `INSERT INTO mca_deny_email (tenant_id, email, note, created_by) VALUES ($1, $2, $3, $4)
+       ON CONFLICT (tenant_id, email) DO NOTHING`,
+      [tenant.id, email, note.slice(0, 200), actor]
+    );
+    let revoked = 0;
+    if (revokeNow) {
+      const r = await tx.query(
+        `UPDATE mca_link SET revoked_at = now(), revoke_reason = 'denied_email'
+          WHERE tenant_id = $1 AND revoked_at IS NULL
+            AND user_id IN (SELECT id FROM mca_user WHERE tenant_id = $1 AND lower(email) = $2)`,
+        [tenant.id, email]
+      );
+      revoked = r.rowCount ?? 0;
+    }
+    const added = ins.rowCount === 1;
+    if (added || revoked > 0) {
+      await audit(tx, { tenantId: tenant.id, actor, action: 'deny_email_added', detail: { email, added, revokedLinks: revoked } });
+    }
+    return { email, added, revoked };
+  });
+};
+
+export const removeDenyEmail = async (db: Db, tenantId: string, input: string, actor: string): Promise<boolean> => {
+  const email = input.trim().toLowerCase();
+  const { rowCount } = await db.query('DELETE FROM mca_deny_email WHERE tenant_id = $1 AND email = $2', [tenantId, email]);
+  if (rowCount) await audit(db, { tenantId, actor, action: 'deny_email_removed', detail: { email } });
+  return rowCount === 1;
+};
 
 export const listAudit = async (db: Db, limit = 200): Promise<AuditRow[]> =>
   (await db.query<AuditRow>('SELECT at, tenant_id, actor, action, detail FROM mca_audit ORDER BY at DESC LIMIT $1', [limit]))

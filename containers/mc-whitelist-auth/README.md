@@ -112,6 +112,12 @@ ssh -L 3004:127.0.0.1:3004 operator@133.18.180.180
 - 人の停止：その人の登録をすべて失効し、以後その人は認証できません（個人ごとの失効）。
 - 団体全体の失効：団体の登録をすべて失効します。全員が認証し直します（確認のため団体 ID を入力）。
 - 招待コードの発行（oriom）：発行した画面に 1 回だけ表示されます（DB にはハッシュだけ）。取り消しもできます。
+- サインインさせないアドレス（tompedia などの Google の団体）：共有アカウントやグループ用のアカウントを足すと、
+  そのアドレスでは Google で登録できなくなります。団体ごとに DB（`mca_deny_email`）に入り、追加・削除は監査ログ
+  （`deny_email_added` / `deny_email_removed`）に残ります。団体のドメインのアドレスだけ受け付けます。
+  追加するときに「このアドレスの人の今の登録もすぐ失効させる」を選ぶと、その人の有効な登録がすぐ失効します
+  （理由 `denied_email`）。選ばなければ、今の登録は期限（4 月）か別の失効まで残り、次のサインインから断ります。
+  外しても、失効した登録は戻りません（もう一度サインインすれば登録できます）。
 
 **失効の効き方**：認可は、ログインとサーバー移動のたびに確かめます。認証サービスだけ（段階 A・B）では、
 遊んでいる最中の人は、次のログインかサーバー移動まで切れません。段階 C の Velocity は接続中のプレイヤーを
@@ -164,7 +170,9 @@ ssh -L 3004:127.0.0.1:3004 operator@133.18.180.180
    `https://mc.tompedia.jp/auth/google/callback` を入れる。
 3. クライアント ID（秘密ではない）を `hosts/common/minecraft.nix` の `tompedia.google.clientId` に書く。
 4. クライアントシークレットを sops の `mc-auth-google-client-secret-tompedia` に入れ、`secrets` に足す。
-5. 共有アカウントやグループ用のアカウント（団体の代表アドレスなど）は `tompedia.google.denyEmails` に書く。
+5. 共有アカウントやグループ用のアカウント（団体の代表アドレスなど）は、管理画面の tompedia のページの
+   「サインインさせないアドレス」に足す（リポジトリにはアドレスを書かない）。**最初の 1 件**として、
+   団体の代表アドレスを公開する前に入れておく（「最初にやること」の 6）。
 
 ## 最初にやること（オーナー、この順番で）
 
@@ -175,7 +183,8 @@ ssh -L 3004:127.0.0.1:3004 operator@133.18.180.180
 3. **デプロイする**（`./bin/vps-deploy.sh`）。
 4. **デプロイ直後の確認**（次の節）。
 5. **招待コードを出す**：管理画面で発行し、相手に渡す（7 日、1 回だけ）。
-6. tompedia は、Google のクライアントを作って `clientId` と秘密を入れ、オーナーの OK のあと `publicTenants` に足す。
+6. tompedia は、Google のクライアントを作って `clientId` と秘密を入れ、管理画面で代表アドレスを「サインインさせないアドレス」に
+   足してから、オーナーの OK のあと `publicTenants` に足す。
 7. Velocity（段階 C）の前に `mc-auth-authz-token` を入れる。
 
 ## デプロイ直後の確認
@@ -265,7 +274,7 @@ VPS は IPv4 `133.18.180.180` と IPv6 `2406:8c00:0:3462:133:18:180:180` の両�
 団体の `methods` に `email-otp` を書くと、今は起動時に設定エラーで止まります（入れ忘れ防止）。
 足すときは次を作ります。
 
-1. 設定：`modules/minecraft.nix` の団体に `email.domain`（例 `tompedia.jp`）と `email.denyEmails` を足し、
+1. 設定：`modules/minecraft.nix` の団体に `email.domain`（例 `tompedia.jp`）を足し（拒否は管理画面の `mca_deny_email` をそのまま使う）、
    `app/src/config.ts` の `email-otp` の拒否を外して読み込む。SMTP の接続先と認証情報は sops の
    `mc-auth-smtp`（`smtp+starttls://user:pass@mail.oriom.dev:587` の形）にする。
 2. ルート（`app/src/web/public.tsx`）：`POST /:code/email/start`（アドレス入力、CSRF）→ 6 桁の数字を送る →
@@ -323,9 +332,10 @@ nix build .#vmTests.mc-whitelist-auth -L
 - `app/src/test/unit.test.ts`：ホスト名・UUID・コード、4 月の期限、設定の検証、Google の ID トークンと hd の確認。
 - `app/src/test/flows.test.ts`：本物の PostgreSQL で、認可 API、コードの使い回しと回数制限、GET で使わないこと、
   CSRF と Origin、招待コード＋パスキーの登録とサインイン（WebAuthn の検証だけスタブ）、Google の流れ（トークン交換と
-  検証だけスタブ）、他人の UUID を奪えないこと、1 人あたりの上限、期限切れ、管理画面からの個人・団体の失効。
+  検証だけスタブ）、他人の UUID を奪えないこと、1 人あたりの上限、期限切れ、管理画面からの個人・団体の失効、
+  サインインさせないアドレス（団体ごと、監査、すぐ失効させるかどうか、外したあと）。
 - `tests/mc-whitelist-auth.nix`：本物のモジュールを VM で動かす。ポートの届く範囲、公開スイッチ、コンテナの制限、
-  管理画面、再起動。
+  管理画面（招待、サインインさせないアドレス）、再起動。
 
 ## 前のアプリからの移行
 
