@@ -1,10 +1,9 @@
 # Mail for oriom.dev: Stalwart (nixpkgs `services.stalwart`, 0.15.x, AGPL build
 # without the enterprise feature) running natively on the host. See README.md.
 #
-#   25/tcp   SMTP, public. Stage 1.5 (MX still at Cloudflare): only the Email
-#            Worker's secret address at in.oriom.dev is accepted; oriom.dev
-#            recipients are refused without authentication. Stage 2
-#            (`directInbound = true`, MX here): oriom.dev with catch-all.
+#   25/tcp   SMTP, public. Stage 2 (`directInbound = true`, MX of oriom.dev here):
+#            oriom.dev from anyone, catch-all, delivered locally. Without it,
+#            oriom.dev recipients are refused unless the session is authenticated.
 #   465/tcp  SMTP submission, implicit TLS, public (authentication required).
 #   127.0.0.1:8180  HTTP (JMAP, management, webadmin). Caddy publishes only the JMAP
 #            paths at https://mail.oriom.dev; the rest is reached over SSH or the
@@ -13,14 +12,12 @@
 # TLS: one certificate for mail.oriom.dev from security.acme (HTTP-01, the challenge
 # served by Caddy from the acme webroot); Caddy and Stalwart both use it. Stalwart
 # reads it through systemd credentials and is restarted on renewal.
-# Outbound mail goes over IPv4 only (the VPS has no working IPv6 egress, and
-# mail.oriom.dev has no AAAA record).
+# Outbound mail goes over IPv4 unless outboundIPv6 is set.
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.oriom-mail;
   domain = "oriom.dev";
   hostname = "mail.${domain}";
-  ingestDomain = "in.${domain}";
   credDir = "/run/credentials/stalwart.service";
   cred = name: "%{file:${credDir}/${name}}%";
   has = name: builtins.elem name cfg.secrets;
@@ -44,13 +41,19 @@ let
   # signatures rsa-oriom.dev / ed25519-oriom.dev, which do not exist here).
   ownSign = if signatures == [ ] then "false" else signList;
 
-  # Port 25 for the secret in.oriom.dev address only from these source addresses
-  # (string prefixes of remote_ip; Stalwart's expressions have no CIDR test).
-  ingestSourceMatch = lib.concatMapStringsSep " || "
-    (p: "starts_with(remote_ip, '${p}')") cfg.ingestSourcePrefixes;
   srcIPs = lib.optional (cfg.sourceAddresses.ipv4 != null) cfg.sourceAddresses.ipv4
     ++ lib.optional (cfg.outboundIPv6 && cfg.sourceAddresses.ipv6 != null) cfg.sourceAddresses.ipv6;
-  ingestRefused = "rcpt_domain == '${ingestDomain}' && !(${ingestSourceMatch})";
+
+  # The global user script, with the Gmail copy when it is on. The address comes
+  # from the mail-copy-to secret when Stalwart loads its configuration.
+  categoriesScript =
+    let
+      base = builtins.readFile ./sieve/oriom-categories.sieve;
+      copy = builtins.replaceStrings [ "@COPY_TO@" ] [ (cred "mail-copy-to") ]
+        (builtins.readFile ./sieve/gmail-copy.sieve);
+    in
+    builtins.replaceStrings [ "# @gmail-copy@\n" ]
+      [ (if cfg.gmailCopy.enable then copy else "") ] base;
 
   dkimHeaders = [ "From" "To" "Cc" "Date" "Subject" "Message-ID" "Reply-To"
     "In-Reply-To" "References" "MIME-Version" "Content-Type" ];
@@ -73,11 +76,11 @@ let
     "queue.route.oriom-mx.*" "queue.limiter.outbound.*"
     "queue.connection.oriom.*" "queue.strategy.connection" "queue.strategy.connection.*"
     "sieve.trusted.scripts.*" "sieve.untrusted.scripts.*"
+    "sieve.trusted.sign" "sieve.trusted.sign.*"
+    "session.data.limits.size" "email.auto-expunge"
     "signature.*" "auth.dkim.sign" "auth.dkim.sign.*"
     "report.domain" "report.dsn.*" "report.dkim.*" "report.spf.*" "report.dmarc.*"
     "report.tls.*" "auth.arc.seal" "auth.arc.seal.*"
-    "queue.limiter.inbound.sender.match" "queue.limiter.inbound.sender.match.*"
-    "queue.limiter.inbound.oriom-ingest.*"
     "resolver.public-suffix" "resolver.public-suffix.*"
     "resolver.type" "spam-filter.resource" "webadmin.*"
   ];
@@ -92,9 +95,9 @@ in
       description = ''
         Stage 2: the MX of oriom.dev points here. Accept oriom.dev recipients from
         anyone (catch-all through an `@oriom.dev` alias) and deliver them locally.
-        While false (stage 1.5) oriom.dev recipients are refused unless the session is
-        authenticated, and mail to oriom.dev is sent to its MX (Cloudflare -> Gmail
-        and the Worker) instead of being delivered locally.
+        While false, oriom.dev recipients are refused unless the session is
+        authenticated, and mail to oriom.dev is sent to its MX instead of being
+        delivered locally.
       '';
     };
 
@@ -103,6 +106,7 @@ in
         "mail-admin-secret"
         "mail-dkim-rsa"
         "mail-dkim-ed25519"
+        "mail-copy-to"
       ]);
       default = [ ];
       example = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" ];
@@ -120,17 +124,52 @@ in
       description = "DKIM selectors; the DNS records are <selector>._domainkey.oriom.dev.";
     };
 
-    ingestSourcePrefixes = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
-      # Cloudflare Email Routing sends from 104.30.0.0/19 and 2405:8100:c000::/38
-      # (the SPF record _spf.mx.cloudflare.net, checked 2026-12-11). IPv4:
-      # 104.30.0.x .. 104.30.31.x exactly. IPv6: text prefixes cannot express /38,
-      # so all of 2405:8100::/32 (Cloudflare's own allocation) is accepted.
-      default = map (n: "104.30.${toString n}.") (lib.range 0 31) ++ [ "2405:8100:" ];
+    gmailCopy.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
       description = ''
-        Prefixes of the client address (as text, e.g. "104.30.5.") allowed to send to
-        the secret in.oriom.dev address on port 25. Everyone else is refused at
-        RCPT TO, so a leaked address cannot be used directly.
+        Redirect a copy of every received message that is not spam to the address in
+        the mail-copy-to secret (the owner's Gmail, as insurance while moving).
+        Requires "mail-copy-to" in `secrets`. Stalwart has no SRS: the copy's
+        envelope sender is the account's own address (README).
+      '';
+    };
+
+    junkRetention = lib.mkOption {
+      type = lib.types.str;
+      default = "30d";
+      description = ''
+        How long messages stay in Junk (and Trash) before Stalwart deletes them
+        (`email.auto-expunge`).
+      '';
+    };
+
+    reportAnalysis = {
+      keepMessages = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          DMARC aggregate, TLS-RPT and ARF reports sent to postmaster@oriom.dev are
+          parsed and stored for the webadmin. True: the report mail is also delivered
+          to the mailbox as usual. False: it is only parsed and stored.
+        '';
+      };
+      retention = lib.mkOption {
+        type = lib.types.str;
+        default = "30d";
+        description = "How long parsed reports are kept.";
+      };
+    };
+
+    greylist = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "30d";
+      description = ''
+        Greylisting: refuse the first message of each sender/recipient pair with a
+        4xx and accept it when the sender retries; the pair is remembered for this
+        long. Off (null) by default: it delays one-time codes and first mails by the
+        sender's retry interval.
       '';
     };
 
@@ -243,9 +282,9 @@ in
           http.url = "'https://${hostname}'";
 
           # Outgoing reports stay off: no DMARC/TLS aggregate reports and no
-          # DKIM/SPF/DMARC failure reports to other domains from a new IP (and, at
-          # stage 1.5, every message arrives from Cloudflare, so SPF "fails" would be
-          # reported for every sender). Revisit after stage 2.
+          # DKIM/SPF/DMARC failure reports to other domains from a new IP (failure
+          # reports would mostly go to forged senders). Revisit once sending is
+          # established.
           report = {
             domain = domain;
             dsn.sign = ownSign;
@@ -254,24 +293,54 @@ in
             dmarc.send = "false";
             dmarc.aggregate.send = "never";
             tls.aggregate.send = "never";
+            # Incoming reports (DMARC aggregate, TLS-RPT, ARF) to postmaster@ are
+            # parsed and kept for the webadmin. One string, not a list: Stalwart
+            # writes the default "postmaster@*" under this same key at first start,
+            # and this file's value wins over it.
+            analysis = {
+              addresses = "postmaster@${domain}";
+              forward = cfg.reportAnalysis.keepMessages;
+              store = cfg.reportAnalysis.retention;
+            };
           };
-          # Received mail is not ARC-sealed (nothing is forwarded on).
+          # Received mail is not ARC-sealed (Gmail is unlikely to trust a new sealer
+          # for the gmailCopy redirects; revisit if copies land in spam).
           auth.arc.seal = "false";
+
+          # Redirects made by Sieve (gmailCopy) are signed with this module's keys,
+          # not Stalwart's default names (rsa-oriom.dev, which do not exist here).
+          sieve.trusted.sign = ownSign;
 
           authentication.fallback-admin = lib.mkIf (has "mail-admin-secret" && cfg.fallbackAdmin) {
             user = "admin";
             secret = cred "mail-admin-secret";
           };
 
+          # A domain or address not found is remembered for a minute only (Stalwart's
+          # default is an hour), so a domain or alias added in the webadmin takes
+          # effect at once even if mail for it was refused just before.
+          directory.internal.cache.ttl.negative = "1m";
+
           session.rcpt = {
             # false = not a local recipient: only an authenticated session may use it.
             directory =
-              [ { "if" = ingestRefused; "then" = "false"; } ]
-              ++ lib.optional (!cfg.directInbound)
-                { "if" = "rcpt_domain == '${domain}'"; "then" = "false"; }
-              ++ [ { "else" = "'*'"; } ];
+              if cfg.directInbound then "'*'"
+              else ifElse "rcpt_domain == '${domain}'" "false" "'*'";
             catch-all = cfg.directInbound;
           };
+          # Larger messages are refused at MAIL FROM (SIZE) or DATA with a 5xx, so the
+          # sender gets the bounce from its own server. Gmail's limit is about the same.
+          session.data.limits.size = 26214400; # 25 MiB
+
+          # Spam filter (on by default; its rules, DNSBLs included, are downloaded at
+          # start). It only tags: from score 5 the category script files the message
+          # in Junk, where the owner can read it (owner's decision, 2026-12-11).
+          # spam-filter.score.reject and .discard stay unset, and SPF/DKIM/DMARC/
+          # iprev keep Stalwart's "relaxed" checks (results recorded, nothing
+          # refused). Refused at SMTP: relay, unknown domains, protocol errors, the
+          # size limit and rate limits, each logged with its reason.
+          email.auto-expunge = cfg.junkRetention;
+          spam-filter.grey-list.duration = lib.mkIf (cfg.greylist != null) cfg.greylist;
 
           # The ingest script runs for mail from outside; submissions get a check that
           # the From header is the (account-checked) envelope sender.
@@ -281,16 +350,14 @@ in
             builtins.readFile ./sieve/oriom-ingest.sieve;
           sieve.trusted.scripts.oriom-submit.contents =
             builtins.readFile ./sieve/oriom-submit.sieve;
-          sieve.untrusted.scripts.oriom-categories.contents =
-            builtins.readFile ./sieve/oriom-categories.sieve;
+          sieve.untrusted.scripts.oriom-categories.contents = categoriesScript;
 
           queue = {
             strategy.route =
               if cfg.directInbound then
                 ifElse "is_local_domain('*', rcpt_domain)" "'local'" "'oriom-mx'"
               else [
-                # Stage 1.5: oriom.dev still lives at Cloudflare (-> Gmail and back
-                # here through the Worker); never deliver it locally.
+                # The MX of oriom.dev is elsewhere: never deliver it locally.
                 { "if" = "rcpt_domain == '${domain}'"; "then" = "'oriom-mx'"; }
                 { "if" = "is_local_domain('*', rcpt_domain)"; "then" = "'local'"; }
                 { "else" = "'oriom-mx'"; }
@@ -327,20 +394,10 @@ in
                 enable = true;
               };
             };
-            # Inbound (the defaults are written to the database at first start:
-            # "sender" = 25/h per sender domain and recipient, "ip" = 5/s). Mail from
-            # Cloudflare all goes to one recipient and may carry one SRS sender
-            # domain, so it gets its own, larger limit instead of "sender". Excess is
-            # refused with a 4xx (the Worker logs the failure; Gmail has the copy).
-            limiter.inbound = {
-              sender.match = "rcpt_domain != '${ingestDomain}'";
-              oriom-ingest = {
-                key = [ "rcpt" ];
-                rate = "600/1h";
-                match = "rcpt_domain == '${ingestDomain}'";
-                enable = true;
-              };
-            };
+            # Inbound limits are Stalwart's defaults, written to the database at
+            # first start: "ip" = 5 connections/s per client, "sender" = 25/h per
+            # sender domain and recipient. Excess is refused with a 4xx (the sender
+            # retries), never dropped.
           };
 
           signature = lib.mkMerge [
@@ -372,6 +429,11 @@ in
             else ifElse "!is_empty(authenticated_as) && sender_domain == '${domain}'" signList "false";
         };
       };
+
+      assertions = [ {
+        assertion = cfg.gmailCopy.enable -> has "mail-copy-to";
+        message = "services.oriom-mail.gmailCopy needs \"mail-copy-to\" in services.oriom-mail.secrets.";
+      } ];
 
       sops.secrets = lib.genAttrs cfg.secrets (_: {
         sopsFile = ./secrets.yaml;

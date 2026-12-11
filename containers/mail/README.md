@@ -4,30 +4,27 @@ Mail for `oriom.dev`: [Stalwart](https://stalw.art) 0.15 (nixpkgs `services.stal
 AGPL build) running natively on `kagoya-vps` (`services.oriom-mail`). Design:
 `reports/mail-server-design-2026-12-11.md` of the cluster manager.
 
-Stage 1.5 (now): MX stays at Cloudflare. The Email Worker forwards every message to
-Gmail and to a secret address at `in.oriom.dev`, whose MX is this server. Stage 2
-(later): MX of `oriom.dev` points here, `directInbound = true`.
+Stage 2 (`directInbound = true`): the MX of `oriom.dev` points to `mail.oriom.dev`, and
+this server receives `oriom.dev` directly, with a catch-all. The earlier stage 1.5 path
+(Cloudflare Email Worker → a secret address at `in.oriom.dev`) has been removed.
 
 | | |
 |---|---|
 | Host | `kagoya-vps`, systemd unit `stalwart` (no container) |
-| Public ports | 25/tcp SMTP (stage 1.5: only the secret `in.oriom.dev` address is accepted, and only from Cloudflare Email Routing's addresses; everything else is refused at RCPT TO; no relay), 465/tcp submission with implicit TLS (authentication required; MAIL FROM and the From header must be the account's own address). IPv4 and IPv6 (dual-stack sockets). Nothing else is opened |
+| Public ports | 25/tcp SMTP: any `oriom.dev` address from anyone (catch-all through the `@oriom.dev` alias, delivered locally); other domains are refused at RCPT TO (no relay). 465/tcp submission with implicit TLS (authentication required; MAIL FROM and the From header must be one address of the account, and the same. With the catch-all alias every `oriom.dev` address is the account's, so it can send as any of them; other domains are refused). IPv4 and IPv6 (dual-stack sockets). Nothing else is opened |
 | HTTP | `127.0.0.1:8180` only (JMAP, management API, webadmin). Caddy publishes `https://mail.oriom.dev` with `/.well-known/jmap` and `/jmap/*` only; every other path is 404. Webadmin and management: `ssh -L 8180:127.0.0.1:8180 operator@<vps>` |
 | TLS | one certificate for `mail.oriom.dev` from `security.acme` (HTTP-01, challenge served by Caddy); Stalwart reads it through systemd credentials and is restarted on renewal |
 | Data | `/var/lib/stalwart` (RocksDB, `stateVersion` 26.05) |
-| Outbound | MX delivery from the fixed addresses `133.18.180.180` and (with `outboundIPv6 = true`) `2406:8c00:0:3462:133:18:180:180`, HELO `mail.oriom.dev`. IPv4 only until the IPv6 PTR exists. At most 20 messages per recipient domain per hour and 200 per sender domain per day (mail leaving the server only; local delivery is not limited); DKIM (RSA and Ed25519) for authenticated `oriom.dev` senders and for DSNs |
-| Reports | none sent: no DMARC/TLS aggregate reports and no DKIM/SPF/DMARC failure reports (`report.*.send` off). Decide after stage 2 whether to turn aggregate reports on |
-| Inbound limits | Stalwart's defaults (5 connections/s per IP; 25/h per sender domain and recipient), except mail to `in.oriom.dev`, which has its own limit of 600/h. Excess gets a 4xx (temporary), never a silent drop |
-| Sieve | `sieve/oriom-submit.sieve` (SMTP stage, authenticated submissions): refuses a From header other than the envelope sender. `sieve/oriom-ingest.sieve` (SMTP stage, mail from outside): sets `X-Oriom-Original-To` and `X-Oriom-Category`, removes forged copies. `sieve/oriom-categories.sieve` (global, included by the account's script): spam to Junk; registered category (`Categories/<category>` exists) to Inbox and that mailbox (the same message in both); everything else to `未登録` |
-| Categories | the local part up to the first `+` or `.` (`shop.amazon@` and `shop+x@` are `shop`). Addresses with other separators get no category and land in `未登録` |
+| Outbound | MX delivery from the fixed addresses `133.18.180.180` and (with `outboundIPv6 = true`) `2406:8c00:0:3462:133:18:180:180`, HELO `mail.oriom.dev`. At most 20 messages per recipient domain per hour and 200 per sender domain per day (mail leaving the server only; excess waits in the queue); DKIM (RSA and Ed25519) for authenticated `oriom.dev` senders, DSNs and Sieve redirects (the Gmail copy) |
+| Reports | none sent: no DMARC/TLS aggregate reports and no DKIM/SPF/DMARC failure reports (`report.*.send` off). Received reports to `postmaster@oriom.dev` are parsed and kept (see Reports below) |
+| Inbound defences | See "Spam and refusals" below: spam is tagged and filed in Junk, never refused or dropped; only relay, unknown domains, protocol errors, the 25 MiB size limit and rate limits are refused at SMTP (4xx/5xx), each logged with its reason. No backscatter: nothing is accepted and bounced later |
+| Sieve | `sieve/oriom-submit.sieve` (SMTP stage, authenticated submissions): refuses a From header other than the envelope sender. `sieve/oriom-ingest.sieve` (SMTP stage, mail from outside): removes `X-Oriom-*` headers sent by others, then sets `X-Oriom-Original-To` (the envelope recipient) and `X-Oriom-Category`. `sieve/oriom-categories.sieve` (global, included by the account's script): spam to Junk; registered category (`Categories/<category>` exists) to Inbox and that mailbox (the same message in both); everything else to `未登録`. `sieve/gmail-copy.sieve`: the Gmail copy, inserted when `gmailCopy.enable` is set |
+| Categories | the local part up to the first `+` or `.` (`shop.amazon@` and `shop+x@` are `shop`). Addresses with other separators get no category and land in `未登録`. A message with several `oriom.dev` envelope recipients is stored once, with no address and no category (`未登録`) |
 | Limits | `MemoryHigh=384M`, `MemoryMax=512M` |
 | Backup | `stalwart-export.service`, started by the restic `daily` job before its snapshot: stops Stalwart (RocksDB lock), `stalwart --export` into `/var/lib/stalwart-export/new`, starts it again (about a minute of downtime; senders retry), and replaces `data/` only with a complete dump. The job stores `/var/lib/stalwart-export`. A failed export does not stop the other backups: the job prints a warning, the unit stays failed (`systemctl --failed`) and the previous dump is stored again |
 | Health | `systemctl is-active stalwart`, `curl -s https://mail.oriom.dev/.well-known/jmap` (401 without login = up) |
 
 ## DNS (owner, Cloudflare, DNS only / not proxied)
-
-Before the first deploy (the ACME order fails without it, and Stalwart starts with a
-self-signed placeholder until it succeeds):
 
 | Name | Type | Value |
 |---|---|---|
@@ -35,29 +32,21 @@ self-signed placeholder until it succeeds):
 | `mail.oriom.dev` | AAAA | `2406:8c00:0:3462:133:18:180:180` |
 | PTR of `133.18.180.180` | — | `mail.oriom.dev` (already set) |
 | PTR of `2406:8c00:0:3462:133:18:180:180` | — | `mail.oriom.dev` (KAGOYA control panel; set 2026-12-11). Keep `services.oriom-mail.outboundIPv6 = false` until this PTR and the SPF below are in place (receiving over IPv6 works without them), then set it to `true` and deploy |
-
-The addresses are defined once, in `hosts/kagoya_vps/default.nix` (`publicIPv4`,
-`publicIPv6`), and used there for the interface, the IPv6 source route and
-`services.oriom-mail.sourceAddresses`.
-
-Only the static IPv6 address `2406:8c00:0:3462:133:18:180:180` is routed by the
-provider (checked 2026-12-11: SLAAC and temporary addresses get no replies), so
-Stalwart sends from it explicitly (`sourceAddresses`).
-
-Stage 1.5, after the deploy:
-
-| Name | Type | Value |
-|---|---|---|
-| `in.oriom.dev` | MX 10 | `mail.oriom.dev` |
-| `in.oriom.dev` | TXT | `v=spf1 -all` (nothing is sent from it) |
 | `mail.oriom.dev` | TXT | `v=spf1 a -all` (SPF of the HELO name; `a` covers the A and AAAA records) |
-| `oriom.dev` | TXT | `v=spf1 a:mail.oriom.dev include:_spf.mx.cloudflare.net ~all` (one SPF record only; by name, not IP: `a:mail.oriom.dev` covers its A and AAAA records, so an address change needs no SPF edit) |
+| `oriom.dev` | TXT | `v=spf1 a:mail.oriom.dev ~all` (one SPF record only; by name, not IP, so an address change needs no SPF edit). While the MX is still at Cloudflare: `v=spf1 a:mail.oriom.dev include:_spf.mx.cloudflare.net ~all` |
 | `s2026r._domainkey.oriom.dev` | TXT | `v=DKIM1; k=rsa; p=<RSA public key>` |
 | `s2026e._domainkey.oriom.dev` | TXT | `v=DKIM1; k=ed25519; p=<Ed25519 public key>` |
 | `_dmarc.oriom.dev` | TXT | `v=DMARC1; p=none; rua=mailto:postmaster@oriom.dev` (raise to `quarantine` after a few weeks of clean reports) |
+| `oriom.dev` | MX 10 | `mail.oriom.dev` (the switch to stage 2; see below) |
 
-Stage 2: `oriom.dev` MX 10 `mail.oriom.dev` (remove Cloudflare's MX records and Email
-Routing), SPF without the Cloudflare include: `v=spf1 a:mail.oriom.dev ~all`.
+No longer needed: the `in.oriom.dev` MX and TXT records of stage 1.5 (delete them if
+they were added).
+
+The addresses are defined once, in `hosts/kagoya_vps/default.nix` (`publicIPv4`,
+`publicIPv6`), and used there for the interface, the IPv6 source route and
+`services.oriom-mail.sourceAddresses`. Only the static IPv6 address is routed by the
+provider (checked 2026-12-11: SLAAC and temporary addresses get no replies), so
+Stalwart sends from it explicitly.
 
 Public keys: `openssl pkey -in rsa.pem -pubout -outform DER | base64 -w0` (RSA);
 `openssl pkey -in ed.pem -pubout -outform DER | tail -c 32 | base64` (Ed25519, the raw
@@ -73,9 +62,11 @@ creates or reads it. Names and formats:
 | `mail-admin-secret` | SHA-512 crypt hash (`$6$...`) of the password of the `admin` fallback account (webadmin and management API): `nix shell nixpkgs#mkpasswd -c mkpasswd -m sha-512` (or `openssl passwd -6`). Do not store the plain password; the VM test uses a hash the same way |
 | `mail-dkim-rsa` | PEM from `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048` |
 | `mail-dkim-ed25519` | PEM from `openssl genpkey -algorithm ed25519` |
+| `mail-copy-to` | optional: the Gmail address for the Gmail copy (one address, nothing else) |
 
-1. Create the file once: `nix develop -c sops --config .sops.yaml containers/mail/secrets.yaml`
-   (`./bin/secret-edit.sh mail` edits it afterwards). PEM keys as YAML block scalars:
+1. Edit with `./bin/secret-edit.sh mail` (first time:
+   `nix develop -c sops --config .sops.yaml containers/mail/secrets.yaml`). PEM keys as
+   YAML block scalars:
 
    ```yaml
    mail-admin-secret: '$6$...'   # quoted: the hash contains $ and /
@@ -86,29 +77,52 @@ creates or reads it. Names and formats:
    mail-dkim-ed25519: |
      -----BEGIN PRIVATE KEY-----
      ...
+   mail-copy-to: someone@gmail.com
    ```
 
-2. In `hosts/kagoya_vps/default.nix`:
-   `services.oriom-mail.secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" ];`
-   (list only names that exist in the file; a key that is not listed is not used, and
+2. List the names in `services.oriom-mail.secrets` in `hosts/kagoya_vps/default.nix`
+   (only names that exist in the file; a key that is not listed is not used, and
    without a DKIM key nothing is signed).
 3. Commit both and deploy. A changed value restarts Stalwart.
 4. Delete the local PEM files after publishing the public keys.
 
-The secret `in.oriom.dev` address is not a sops secret: it lives only in Stalwart's
-database and in the Cloudflare Worker's settings. Pick 20 or more random characters
-(`openssl rand -hex 12`) and never commit it.
+## Gmail copy (optional, while moving)
 
-## Setup after the first deploy (owner)
+Every received message that is not spam is also redirected to the `mail-copy-to`
+address, as insurance during the move. Off by default.
+
+- On: add `mail-copy-to` to `secrets.yaml` (above), add `"mail-copy-to"` to
+  `services.oriom-mail.secrets`, set `services.oriom-mail.gmailCopy.enable = true;`,
+  commit and deploy. The address is read by Stalwart at start from the sops secret; it
+  is not in the repository or the Nix store.
+- Off: `gmailCopy.enable = false;` and deploy (the secret may stay).
+- How it is sent: Stalwart 0.15.5 has **no SRS** (sender rewriting). A Sieve redirect
+  is sent with the account's own address (`<name>@oriom.dev`) as the envelope sender
+  and signed with the `oriom.dev` DKIM keys, so SPF passes at Gmail and a bounce goes
+  to the account, never to the original sender. The From header stays the original
+  sender's, so Gmail's DMARC check for that domain depends on the original DKIM
+  signature surviving: mail from a `p=reject` domain without a valid DKIM signature
+  may be refused or put in spam by Gmail (the original stays here).
+- The copies count towards the outbound limits (20/h to gmail.com, 200/day from
+  oriom.dev): beyond that they wait in the queue and arrive late, not lost.
+- Mail that Stalwart scores as spam (Junk) is not copied. Mail refused at SMTP never
+  arrives anywhere.
+
+## Setup (owner, webadmin)
 
 Over `ssh -L 8180:127.0.0.1:8180 operator@<vps>`, webadmin at
 `http://127.0.0.1:8180/login` as `admin`:
 
-1. Domains: `oriom.dev` and `in.oriom.dev`.
-2. Account (Individual): the owner's login, with e-mail addresses `<name>@oriom.dev` and
-   `<secret>@in.oriom.dev`, role `user`, a strong password (it is also the password for
-   465 and JMAP).
-3. Sieve: as that account, make this the active script (JMAP `SieveScript/set` with
+1. Domains: `oriom.dev`. (Until it exists, port 25 refuses `oriom.dev` with
+   "550 5.1.2 Relay not allowed": nothing is accepted and nothing bounces.)
+2. Account (Individual): the owner's login, with the e-mail address `<name>@oriom.dev`
+   (the first address is the account's own: it is the envelope sender of the Gmail copy
+   and the address Gmail "Send mail as" uses), role `user`, a strong password (it is
+   also the password for 465 and JMAP).
+3. Catch-all: add the address `@oriom.dev` to that account (an alias with an empty
+   local part). Every `oriom.dev` address without an account of its own then lands in
+   this account.
+4. Sieve: as that account, make this the active script (JMAP `SieveScript/set` with
    `onSuccessActivateScript`; `mailtest activate-sieve` in `tests/mail.nix` shows the
    calls):
 
@@ -117,12 +131,9 @@ Over `ssh -L 8180:127.0.0.1:8180 operator@<vps>`, webadmin at
    include :global "oriom-categories";
    ```
 
-4. Categories: create a mailbox `Categories/<category>` for each registered category
+5. Categories: create a mailbox `Categories/<category>` for each registered category
    (for example `Categories/shop`). Until then the mail stays in `未登録` with the
    keyword `$cat_<category>`, so it can be moved later.
-5. Cloudflare: add `<secret>@in.oriom.dev` as an Email Routing destination (the
-   confirmation mail arrives in `未登録`), then deploy the Worker (design doc,
-   appendix) that forwards to Gmail and to that address with `X-Oriom-Envelope-To`.
 6. Gmail "Send mail as" `<name>@oriom.dev`: SMTP `mail.oriom.dev`, port 465, SSL, the
    account's login and an **app password** created for Gmail (account settings, App
    Passwords), not the account's own password. Revoke it there if Gmail's access is
@@ -135,6 +146,20 @@ Over `ssh -L 8180:127.0.0.1:8180 operator@<vps>`, webadmin at
      the file (or be removed from `services.oriom-mail.secrets`).
    - To recover without a working administrator, set it back to `true` and deploy.
 
+## Switch the MX (owner)
+
+After the setup above, and after SPF and DKIM are published:
+
+1. Optional: turn the Gmail copy on (above) and deploy.
+2. Check from outside that the server takes mail (see Check).
+3. Cloudflare DNS: replace the MX records of `oriom.dev` with `MX 10 mail.oriom.dev`,
+   and set the SPF of `oriom.dev` to `v=spf1 a:mail.oriom.dev ~all` (without
+   `include:_spf.mx.cloudflare.net`).
+4. Cloudflare Email Routing: disable it for `oriom.dev` (it otherwise puts its MX
+   records back). Delete the `in.oriom.dev` MX and TXT if they exist.
+5. Watch `journalctl -u stalwart -f` and the mailbox for a day. Senders that cached the
+   old MX keep using Cloudflare until the TTL runs out.
+
 ## Check
 
 ```sh
@@ -146,25 +171,93 @@ curl -s -o /dev/null -w '%{http_code}\n' https://mail.oriom.dev/login           
 openssl s_client -connect mail.oriom.dev:465 -quiet </dev/null 2>&1 | head -3
 ```
 
-From outside: a message to `anything@in.oriom.dev` or `x@oriom.dev` on port 25 is
-refused at RCPT TO; a test through the Worker lands in Inbox + `Categories/<category>`
-or in `未登録`. Send one message to a Gmail address and check `dkim=pass` and
-`spf=pass` in its headers (or use mail-tester.com).
+From outside (a host whose provider allows outgoing port 25): `swaks --to
+test.x@oriom.dev --server mail.oriom.dev` is accepted once the domain and the catch-all
+exist and lands in `未登録` (or `Categories/test`); `--to x@example.net` is refused with
+"550 5.1.2 Relay not allowed". Send one message to a Gmail address and check
+`dkim=pass` and `spf=pass` in its headers (or use mail-tester.com).
 
 "X-Forwarded-For header is missing" in the journal comes from direct requests to
 127.0.0.1:8180 (SSH tunnel, health checks) and can be ignored.
 
 ## Roll back
 
-- Mail only: `services.oriom-mail.enable = false;` and deploy. Ports 25 and 465 close,
-  the Caddy site goes away, `/var/lib/stalwart` stays. Remove the `in.oriom.dev` MX (or
-  the Worker's second destination) so the Worker's copy is not retried; Gmail still
-  gets everything.
+- MX only (mail goes back to Cloudflare → Gmail): in Cloudflare, enable Email Routing
+  for `oriom.dev` again (it restores its MX records and the routing rules; check the
+  catch-all rule forwards to Gmail), remove `MX 10 mail.oriom.dev`, and put
+  `include:_spf.mx.cloudflare.net` back into the SPF. Mail already delivered here stays
+  here (JMAP, or export).
+- Mail server off: `services.oriom-mail.enable = false;` and deploy (do the MX roll back
+  first). Ports 25 and 465 close, the Caddy site goes away, `/var/lib/stalwart` stays.
 - Whole system: `./bin/vps-rollback.sh`, or revert the commit and deploy.
 - Restore data: `sudo restic-daily restore latest --include /var/lib/stalwart-export --target /tmp/restore`,
   stop `stalwart`, move `/var/lib/stalwart/db` aside, then as the `stalwart` user
   `stalwart --config=<the unit's config> --import /tmp/restore/var/lib/stalwart-export/data`
   and start it.
+
+## Spam and refusals
+
+Spam is not refused, so the owner can see what arrives without a filter:
+
+- Stalwart's spam filter (its rules and DNSBLs, downloaded at start) only scores and
+  tags (`X-Spam-Status`, `X-Spam-Result` headers). From score 5 the category script
+  files the message in **Junk** (`Junk Mail`); nothing is refused for its score
+  (`spam-filter.score.reject` and `.discard` are unset) and nothing is dropped.
+- SPF, DKIM, DMARC and reverse DNS are checked in Stalwart's "relaxed" mode: results go
+  into `Authentication-Results` and the spam score; a failed DMARC `p=reject` is not
+  refused at SMTP (it usually ends in Junk).
+- Junk (and Trash) is emptied automatically after `junkRetention` (default 30 days,
+  `email.auto-expunge`). Size estimate: a new catch-all domain typically gets from a
+  few to a few hundred spam messages a day, mostly 5–50 KB; 30 days at 200 a day of
+  30 KB is about 180 MB. Check with `du -sh /var/lib/stalwart` and `df -h /` and
+  shorten `junkRetention` if it grows.
+- Refused at SMTP, with a reply code the sender's server turns into its own bounce:
+  - other domains (relay) and domains not in Stalwart: `550 5.1.2 Relay not allowed`
+  - over 25 MiB: `552` at MAIL FROM (SIZE) or DATA
+  - protocol errors (bad commands, too many errors) and TLS failures
+  - rate limits: 5 connections/s per IP, 25/h per sender domain and recipient: `4xx`
+    (the sender retries)
+  - greylisting, only if turned on (`greylist`): `4xx` first, accepted on retry
+- Counting the refusals and their reasons: each refusal is one journal entry whose
+  message is the reason (for example `Relay not allowed`), with the recipient (`TO`)
+  and a session id (`SPANID`); the other entries of that session show the client's
+  EHLO name and reverse DNS (`IPREV check ...`).
+
+  ```sh
+  # refusals and other events of the last day, by reason
+  journalctl -u stalwart --since -1d -o cat | sort | uniq -c | sort -rn | head -30
+  # recipients refused as relay
+  journalctl -u stalwart --since -1d -o json | jq -r 'select(.MESSAGE=="Relay not allowed") | .TO' | sort | uniq -c
+  # everything about one session
+  journalctl -u stalwart -o json | jq -c 'select(.SPANID=="<id>") | del(.["__CURSOR"])'
+  ```
+
+## Reports (DMARC, TLS-RPT, ARF)
+
+Aggregate reports for `oriom.dev` come to `postmaster@oriom.dev` (the `rua` of the
+DMARC record; the catch-all delivers it). Stalwart 0.15.5 parses DMARC aggregate,
+TLS-RPT and ARF (abuse/failure) reports sent to that address (`report.analysis`) and
+keeps them for `reportAnalysis.retention` (default 30 days).
+
+- Webadmin: **Reports** in the menu, the incoming reports (DMARC, TLS, ARF). The
+  same data from the management API: `curl -u <admin> http://127.0.0.1:8180/api/reports/dmarc`
+  (also `/api/reports/tls`, `/api/reports/arf`; one report: `/api/reports/dmarc/<id>`).
+- `reportAnalysis.keepMessages` (default `true`): the report mail is also delivered
+  to the mailbox as usual (it lands in `未登録`, or in `Categories/postmaster` if that
+  exists). `false`: parsed and stored only.
+
+## Options
+
+| Option | Default | |
+|---|---|---|
+| `directInbound` | `false` | stage 2 (on for `kagoya-vps`). Off: `oriom.dev` is refused on 25 unless authenticated, and mail to it goes to its MX |
+| `gmailCopy.enable` | `false` | the Gmail copy (above) |
+| `junkRetention` | `"30d"` | Junk and Trash are emptied after this |
+| `reportAnalysis.keepMessages` | `true` | report mails to postmaster@ also stay in the mailbox |
+| `reportAnalysis.retention` | `"30d"` | how long parsed reports are kept |
+| `greylist` | `null` (off) | e.g. `"30d"`: the first message of each sender/recipient pair gets a 4xx and is accepted when the sender retries. Off because it delays one-time codes and first mails by the sender's retry interval (often 5–30 minutes); turn on if spam gets through the filter |
+| `outboundIPv6` | `false` | deliver over IPv6 too (after the IPv6 PTR and the SPF) |
+| `fallbackAdmin` | `true` | the `admin` fallback account |
 
 ## Still to do after the deploy
 
@@ -174,27 +267,9 @@ or in `未登録`. Send one message to a Gmail address and check `dkim=pass` and
   `acme-mail.oriom.dev` units and on a growing queue (cluster-dashboard).
 - Memory: measure `systemctl show stalwart -p MemoryCurrent,MemoryPeak` for a week;
   shrink Stalwart's caches (`cache.*`) if it gets close to `MemoryHigh`.
-- Spam filter: send GTUBE through the Worker once and check it lands in Junk (the VM
-  test cannot: no spam rules offline). Check `dkim=pass` on a message to Gmail.
-- Inbound: count `RateLimitExceeded` and DMARC rejections in the journal during stage
-  1.5 (mail from Cloudflare fails the original sender's SPF).
-- Worker (separate repository): forward to Gmail first and to Stalwart only after it
-  succeeded (otherwise a Gmail failure makes the sender retry and Stalwart gets the
-  message twice); count failed Stalwart forwards (Workers Analytics or the
-  `email-discord-notify` webhook) so the counts can be compared.
-- Cloudflare Email Routing: confirm that an address on a subdomain of the same zone
-  (`in.oriom.dev`) can be a verified destination; if not, use another domain.
-- `ingestSourcePrefixes`: Cloudflare's ranges come from `_spf.mx.cloudflare.net`
-  (`dig +short TXT _spf.mx.cloudflare.net`); recheck if forwarded mail starts being
-  refused with "relay not allowed".
-- Stage 2 needs its own VM test (`directInbound = true`: catch-all, several
-  recipients in one message).
-
-## Stage 2
-
-1. `services.oriom-mail.directInbound = true;` and deploy (oriom.dev mail accepted on
-   25 with catch-all, delivered locally).
-2. Webadmin: add an alias `@oriom.dev` to the owner's account (catch-all).
-3. DNS: MX of `oriom.dev` to `mail.oriom.dev`, then disable Cloudflare Email Routing.
-   The category rules keep working: the ingest script then reads the envelope
-   recipient instead of `X-Oriom-Envelope-To`.
+- Spam filter: send GTUBE from outside once and check it lands in Junk (the VM test
+  cannot: no spam rules offline). Check `dkim=pass` on a message to Gmail.
+- Inbound: count refusals (above) and the size of Junk for the first weeks; decide on
+  greylisting and `junkRetention` from those counts.
+- Webadmin: confirm the menu name of the incoming reports after the first real DMARC
+  report (the webadmin is downloaded at start; the VM test checks the API only).

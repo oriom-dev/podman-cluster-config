@@ -1,4 +1,5 @@
-# mail: the real containers/mail module (Stalwart) at stage 1.5, behind Caddy.
+# mail: the real containers/mail module (Stalwart) at stage 2 (the MX of oriom.dev
+# points here), behind Caddy, with the Gmail copy on.
 #
 #   nix build .#vmTests.mail -L
 #
@@ -6,22 +7,28 @@
 # encrypted at build time with a throwaway age key; the certificate is self-signed
 # (no ACME) and Caddy uses its internal CA. Checks:
 # - only JMAP is reachable through Caddy; management stays on 127.0.0.1:8180;
-# - port 25 accepts only the secret address at in.oriom.dev, and only from the
-#   allowed source addresses; oriom.dev recipients, other in.oriom.dev addresses
-#   and other domains (relay) are refused without authentication;
+# - port 25 refuses oriom.dev before the domain exists in Stalwart; afterwards it
+#   accepts any oriom.dev address (catch-all) from any source, over IPv4 and IPv6,
+#   and refuses other domains (relay) and the old in.oriom.dev address;
+# - messages over the size limit are refused with a 5xx;
 # - port 465 refuses unauthenticated senders, and an authenticated account cannot
 #   use another address in MAIL FROM or in the From header;
-# - the ingest and category Sieve scripts: registered category -> Inbox and
-#   Categories/<cat> (one message, two mailboxes), unregistered -> 未登録, forged
-#   X-Oriom-Envelope-To / X-Oriom-Original-To handled (spam -> Junk is not
-#   checked: no spam rules without Internet);
-# - an authenticated submission on 465 to oriom.dev is queued for its MX, not
-#   delivered locally;
+# - the ingest and category Sieve scripts work from the envelope recipient:
+#   registered category -> Inbox and Categories/<cat> (one message, two mailboxes),
+#   unregistered -> 未登録, forged X-Oriom-* headers removed or ignored, several
+#   recipients -> 未登録 (spam -> Junk is not checked: no spam rules without
+#   Internet);
+# - the Gmail copy: each received message is queued for the mail-copy-to address
+#   with the account's address as envelope sender; the address is not in the
+#   configuration file in the Nix store;
+# - a DMARC aggregate report to postmaster@oriom.dev is parsed (management API) and
+#   still delivered to the mailbox;
+# - an authenticated submission on 465 to oriom.dev is delivered locally;
 # - stalwart-export.service writes a dump and starts Stalwart again;
 # - no configuration errors in the log (Sieve, DKIM keys, certificate).
 { pkgs, lib, inputs, ... }:
 let
-  ingest = "k7test0ingest0address0q2@in.oriom.dev";
+  copyTo = "copy.test@gmail.example";
 
   # Throwaway keys and values. Never used outside this test.
   fixture = pkgs.runCommand "mail-test-fixture"
@@ -36,6 +43,8 @@ let
       echo "mail-admin-secret: '$(openssl passwd -6 test-admin-password)'"
       echo 'mail-dkim-rsa: |'; sed 's/^/  /' rsa.pem
       echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
+      # A block scalar on purpose: the value ends with a newline.
+      echo 'mail-copy-to: |'; echo '  ${copyTo}'
     } > plain.yaml
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
       --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
@@ -83,11 +92,11 @@ let
 
     cmd = sys.argv[1]
     if cmd == "setup":
-        for d in ["oriom.dev", "in.oriom.dev"]:
-            admin("POST", "/api/principal", {"type": "domain", "name": d})
+        admin("POST", "/api/principal", {"type": "domain", "name": "oriom.dev"})
+        # "@oriom.dev" is the catch-all alias (README).
         admin("POST", "/api/principal", {
             "type": "individual", "name": "owner", "secrets": ["owner-password"],
-            "emails": ["owner@oriom.dev", "${ingest}"], "roles": ["user"]})
+            "emails": ["owner@oriom.dev", "@oriom.dev"], "roles": ["user"]})
     elif cmd == "activate-sieve":
         acc = account()
         script = b'require ["include"];\r\ninclude :global "oriom-categories";\r\n'
@@ -119,6 +128,7 @@ let
                            "properties": ["subject", "mailboxIds", "keywords",
                                           "header:X-Oriom-Original-To:asText:all",
                                           "header:X-Oriom-Category:asText:all",
+                                          "header:X-Oriom-Envelope-To:asText:all",
                                           "header:Delivered-To:asText:all"]}, "g"]])
         out = {}
         for e in res[1][1]["list"]:
@@ -127,22 +137,27 @@ let
                 "keywords": sorted(e["keywords"]),
                 "original": e["header:X-Oriom-Original-To:asText:all"],
                 "category": e["header:X-Oriom-Category:asText:all"],
+                "envto": e["header:X-Oriom-Envelope-To:asText:all"],
                 "delivered": e["header:Delivered-To:asText:all"],
             }
         print(json.dumps(out, ensure_ascii=False))
     elif cmd == "send":
-        # send PORT RCPT SUBJECT [HEADER: VALUE ...]; prints the SMTP outcome.
+        # send PORT RCPT[,RCPT] SUBJECT [HEADER: VALUE ...]; prints the SMTP outcome.
         # Environment: MAILTEST_SOURCE (25: connect from and to this address),
         # MAILTEST_HOST (address to connect to, default 127.0.0.1),
         # MAILTEST_NOAUTH=1 (465 without login), MAILTEST_FROM (465: MAIL FROM and
-        # From), MAILTEST_HEADER_FROM (465: From header only).
-        port, rcpt, subject = int(sys.argv[2]), sys.argv[3], sys.argv[4]
+        # From), MAILTEST_HEADER_FROM (465: From header only), MAILTEST_PAD (bytes
+        # of filler in the body).
+        port, rcpts, subject = int(sys.argv[2]), sys.argv[3].split(","), sys.argv[4]
+        rcpt = rcpts[0]
         # A "Body: ..." argument goes into the body (GTUBE is looked for there).
         extra = "".join(h + "\r\n" for h in sys.argv[5:] if not h.startswith("Body: "))
         text = "".join(h[6:] + "\r\n" for h in sys.argv[5:] if h.startswith("Body: "))
         body = (f"From: Sender <sender@example.com>\r\nTo: <{rcpt}>\r\nSubject: {subject}\r\n"
                 f"Message-ID: <{subject}@example.com>\r\nDate: Thu, 10 Dec 2026 12:00:00 +0000\r\n"
                 f"{extra}\r\nHello {subject}\r\n{text}")
+        pad = int(os.environ.get("MAILTEST_PAD", "0"))
+        body += ("x" * 998 + "\r\n") * (pad // 1000)
         try:
             if port == 465:
                 ctx = ssl.create_default_context()
@@ -159,17 +174,44 @@ let
                 s = smtplib.SMTP(src or os.environ.get("MAILTEST_HOST", "127.0.0.1"), 25, local_hostname="sender.example.com",
                                  timeout=60, source_address=(src, 0) if src else None)
                 sender = "sender@example.com"
-            s.sendmail(sender, [rcpt], body.encode())
+            s.sendmail(sender, rcpts, body.encode())
             s.quit()
             print("accepted")
         except smtplib.SMTPRecipientsRefused as e:
-            print("refused", list(e.recipients.values())[0][0])
+            code, msg = list(e.recipients.values())[0]
+            print("refused", code, msg.decode(errors="replace"))
         except smtplib.SMTPSenderRefused as e:
             print("sender-refused", e.smtp_code)
         except smtplib.SMTPDataError as e:
             print("data-refused", e.smtp_code)
         except smtplib.SMTPResponseException as e:
             print("error", e.smtp_code)
+    elif cmd == "report":
+        # A DMARC aggregate report to postmaster@oriom.dev on port 25.
+        from email.message import EmailMessage
+        xml = ("<?xml version=\"1.0\"?><feedback><report_metadata><org_name>example.net</org_name>"
+               "<email>noreply-dmarc@example.net</email><report_id>vmtest-1</report_id>"
+               "<date_range><begin>1765324800</begin><end>1765411199</end></date_range></report_metadata>"
+               "<policy_published><domain>oriom.dev</domain><adkim>r</adkim><aspf>r</aspf><p>none</p>"
+               "<sp>none</sp><pct>100</pct></policy_published><record><row><source_ip>133.18.180.180</source_ip>"
+               "<count>1</count><policy_evaluated><disposition>none</disposition><dkim>pass</dkim>"
+               "<spf>pass</spf></policy_evaluated></row><identifiers><header_from>oriom.dev</header_from>"
+               "</identifiers><auth_results><dkim><domain>oriom.dev</domain><result>pass</result></dkim>"
+               "<spf><domain>oriom.dev</domain><result>pass</result></spf></auth_results></record></feedback>")
+        m = EmailMessage()
+        m["From"] = "noreply-dmarc@example.net"
+        m["To"] = "postmaster@oriom.dev"
+        m["Subject"] = "dmarc-report"
+        m["Message-ID"] = "<dmarc-report@example.net>"
+        m.set_content("DMARC aggregate report")
+        m.add_attachment(xml.encode(), maintype="application", subtype="xml",
+                         filename="example.net!oriom.dev!1765324800!1765411199.xml")
+        s = smtplib.SMTP("127.0.0.1", 25, local_hostname="sender.example.com", timeout=60)
+        s.sendmail("noreply-dmarc@example.net", ["postmaster@oriom.dev"], m.as_bytes())
+        s.quit()
+        print("accepted")
+    elif cmd == "reports":
+        print(json.dumps(admin("GET", "/api/reports/dmarc")))
     elif cmd == "queue":
         print(json.dumps(admin("GET", "/api/queue/messages?values=1")))
   '';
@@ -191,15 +233,14 @@ pkgs.testers.runNixOSTest {
 
     services.oriom-mail = {
       enable = true;
-      secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" ];
+      secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" ];
+      directInbound = true;
+      gmailCopy.enable = true;
       certificate = {
         cert = "${fixture}/tls-cert.pem";
         key = "${fixture}/tls-key.pem";
       };
       caddyLocalCerts = true;
-      # The test client connects from 127.0.0.1; eth1's address stands for a
-      # stranger who knows the secret address.
-      ingestSourcePrefixes = [ "127." "::1" ];
       sourceAddresses = { ipv4 = "127.0.0.1"; ipv6 = "::1"; };
       outboundIPv6 = true;
     };
@@ -231,7 +272,7 @@ pkgs.testers.runNixOSTest {
     sops.age.keyFile = "/var/lib/sops-test/key.txt";
     sops.age.sshKeyPaths = [ ];
     sops.gnupg.sshKeyPaths = [ ];
-    sops.secrets = lib.genAttrs [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" ]
+    sops.secrets = lib.genAttrs [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" ]
       (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
   };
 
@@ -253,7 +294,18 @@ pkgs.testers.runNixOSTest {
         for port in ("25", "465"):
             assert f"*:{port} " in ss or f"[::]:{port} " in ss, ss
 
-    with subtest("accounts and the category script"):
+    import time
+    def send(args, env=""):
+        # Stalwart's inbound "ip" limit is 5 connections/s.
+        time.sleep(0.4)
+        return mail.succeed(f"{env} mailtest send {args}").strip()
+
+    with subtest("port 25 before the domain exists in Stalwart"):
+        out = send("25 shop.amazon@oriom.dev before-setup")
+        print("before setup:", out)
+        assert out.startswith("refused 5"), out
+
+    with subtest("accounts, catch-all and the category script"):
         mail.succeed("mailtest setup")
         mail.succeed("mailtest activate-sieve")
         mail.succeed("mailtest mkdir Categories/shop")
@@ -266,72 +318,62 @@ pkgs.testers.runNixOSTest {
             code = mail.succeed(f"${caddyCurl} -o /dev/null -w '%{{http_code}}' -u admin:test-admin-password https://mail.oriom.dev{path}").strip()
             assert code == "404", (path, code)
 
-    with subtest("port 25 (stage 1.5): only the secret in.oriom.dev address"):
-        out = mail.succeed("mailtest send 25 other@in.oriom.dev refused-in")
+    with subtest("port 25: no relay, no old in.oriom.dev address, size limit"):
+        out = send("25 someone@example.net relay")
         assert out.startswith("refused 5"), out
-        out = mail.succeed("mailtest send 25 shop.amazon@oriom.dev refused-direct")
+        out = send("25 k7test0ingest0address0q2@in.oriom.dev old-ingest")
         assert out.startswith("refused 5"), out
-
-    with subtest("port 25: no relay, secret address only from allowed sources"):
-        out = mail.succeed("mailtest send 25 someone@example.net relay")
-        assert out.startswith("refused 5"), out
-        ip = mail.succeed("ip -4 -o addr show dev eth1 | awk '{print $4}' | cut -d/ -f1").strip()
-        out = mail.succeed(f"MAILTEST_SOURCE={ip} mailtest send 25 ${ingest} wrong-source")
-        assert out.startswith("refused 5"), out
-
-    with subtest("IPv6: port 25 and 465 over ::1"):
-        out = mail.succeed("MAILTEST_HOST=::1 mailtest send 25 ${ingest} ipv6-in 'X-Oriom-Envelope-To: shop.v6@oriom.dev'")
-        assert out.strip() == "accepted", out
-        out = mail.succeed("MAILTEST_HOST=::1 mailtest send 25 shop.v6@oriom.dev ipv6-refused")
-        assert out.startswith("refused 5"), out
-        import time
-        time.sleep(1.5)
-        out = mail.succeed("MAILTEST_HOST=::1 mailtest send 465 someone@example.net ipv6-submit")
-        assert out.strip() == "accepted", out
+        out = send("25 shop.big@oriom.dev too-big", "MAILTEST_PAD=27000000")
+        print("too big:", out)
+        assert out.split()[0] in ("sender-refused", "data-refused") and out.split()[1].startswith("5"), out
 
     with subtest("port 465: authentication required, own sender only"):
-        # One connection per second or so: Stalwart's inbound "ip" limit is 5/s.
-        import time
         def send465(env, subject):
             time.sleep(1.5)
             return mail.succeed(f"{env} mailtest send 465 someone@example.net {subject}")
         out = send465("MAILTEST_NOAUTH=1", "noauth")
         assert out.split()[0] in ("sender-refused", "refused", "error") and out.split()[1].startswith("5"), out
-        for other in ["other@oriom.dev", "x@example.com"]:
-            out = send465(f"MAILTEST_FROM={other}", "spoof-env")
-            assert out.startswith("sender-refused 5"), (other, out)
+        out = send465("MAILTEST_FROM=x@example.com", "spoof-env")
+        assert out.startswith("sender-refused 5"), out
+        # The catch-all alias makes every oriom.dev address the account's own, so
+        # it may send as any of them (envelope and From header the same).
+        out = send465("MAILTEST_FROM=other@oriom.dev", "catch-all-sender")
+        assert out.strip() == "accepted", out
         for hdr in ["Bank <x@example.com>", "Other <other@oriom.dev>",
                     "Owner <owner@oriom.dev>, Bank <x@example.com>"]:
             out = send465(f"MAILTEST_HEADER_FROM='{hdr}'", "spoof-hdr")
             assert out.startswith("data-refused 5"), (hdr, out)
 
-    with subtest("delivery through the Worker path"):
+    with subtest("direct delivery from outside domains"):
+        # The refusal before the setup is cached for a minute (negative TTL).
+        mail.wait_until_succeeds("mailtest send 25 probe@oriom.dev probe | grep -qx accepted", timeout=150)
+        ip = mail.succeed("ip -4 -o addr show dev eth1 | awk '{print $4}' | cut -d/ -f1").strip()
         cases = [
-            ("registered", "X-Oriom-Envelope-To: shop.amazon@oriom.dev"),
-            ("plus", "X-Oriom-Envelope-To: Shop+news@oriom.dev"),
-            ("unregistered", "X-Oriom-Envelope-To: news.example@oriom.dev"),
-            ("hyphen", "X-Oriom-Envelope-To: my-shop.amazon@oriom.dev"),
-            ("forged-two", "X-Oriom-Envelope-To: shop.evil@oriom.dev' 'X-Oriom-Envelope-To: news.x@oriom.dev"),
-            ("forged-orig", "X-Oriom-Original-To: shop.bank@oriom.dev' 'X-Oriom-Category: shop' 'X-Oriom-Envelope-To: news.x@oriom.dev"),
-            ("none", "X-Other: 1"),
+            ("registered", "shop.amazon@oriom.dev", "X-Other: 1", ""),
+            ("plus", "Shop+news@oriom.dev", "X-Other: 1", ""),
+            ("unregistered", "news.example@oriom.dev", "X-Other: 1", ""),
+            ("hyphen", "my-shop.amazon@oriom.dev", "X-Other: 1", ""),
+            ("forged", "news.x@oriom.dev",
+             "X-Oriom-Original-To: shop.bank@oriom.dev' 'X-Oriom-Category: shop' 'X-Oriom-Envelope-To: shop.evil@oriom.dev", ""),
+            ("two-rcpts", "shop.a@oriom.dev,news.b@oriom.dev", "X-Other: 1", ""),
+            ("outside-ip", "shop.ext@oriom.dev", "X-Other: 1", f"MAILTEST_SOURCE={ip}"),
+            ("ipv6", "shop.v6@oriom.dev", "X-Other: 1", "MAILTEST_HOST=::1"),
         ]
-        for subject, headers in cases:
-            out = mail.succeed(f"mailtest send 25 ${ingest} {subject} '{headers}'")
-            assert out.strip() == "accepted", (subject, out)
+        for subject, rcpt, headers, env in cases:
+            out = send(f"25 {rcpt} {subject} '{headers}'", env)
+            assert out == "accepted", (subject, out)
         gtube = "XJS*C4JDBQADN1.NSBN3*2IDNEN*GTUBE-STANDARD-ANTI-UBE-TEST-EMAIL*C.34X"
-        mail.succeed(f"mailtest send 25 ${ingest} gtube 'X-Oriom-Envelope-To: shop.spam@oriom.dev' 'Body: {gtube}'")
+        send(f"25 shop.spam@oriom.dev gtube 'Body: {gtube}'")
 
-        def listing():
-            return json.loads(mail.succeed("mailtest list"))
         mail.wait_until_succeeds("mailtest list | grep -q gtube", timeout=120)
-        got = listing()
+        got = json.loads(mail.succeed("mailtest list"))
         print(json.dumps(got, ensure_ascii=False, indent=1))
 
-        r = got["registered"]
-        assert r["mailboxes"] == ["Categories/shop", "Inbox"], r
-        assert r["original"] == ["shop.amazon@oriom.dev"] and r["category"] == ["shop"], r
-        assert "$cat_shop" in r["keywords"], r
-        assert r["delivered"] == ["${ingest}"], r
+        for subject in ["registered", "outside-ip", "ipv6"]:
+            r = got[subject]
+            assert r["mailboxes"] == ["Categories/shop", "Inbox"], (subject, r)
+            assert r["category"] == ["shop"] and "$cat_shop" in r["keywords"], (subject, r)
+        assert got["registered"]["original"] == ["shop.amazon@oriom.dev"], got["registered"]
 
         p = got["plus"]
         assert p["mailboxes"] == ["Categories/shop", "Inbox"] and p["original"] == ["shop+news@oriom.dev"], p
@@ -342,33 +384,53 @@ pkgs.testers.runNixOSTest {
         h = got["hyphen"]
         assert h["mailboxes"] == ["未登録"] and h["original"] == ["my-shop.amazon@oriom.dev"] and not h["category"], h
 
-        f2 = got["forged-two"]
-        assert f2["mailboxes"] == ["未登録"] and not f2["original"] and not f2["category"], f2
+        f = got["forged"]
+        assert f["original"] == ["news.x@oriom.dev"] and f["category"] == ["news"], f
+        assert f["mailboxes"] == ["未登録"] and not f["envto"], f
 
-        fo = got["forged-orig"]
-        assert fo["original"] == ["news.x@oriom.dev"] and fo["category"] == ["news"], fo
-        assert fo["mailboxes"] == ["未登録"], fo
-
-        n = got["none"]
-        assert n["mailboxes"] == ["未登録"] and not n["original"], n
+        t2 = got["two-rcpts"]
+        assert t2["mailboxes"] == ["未登録"] and not t2["original"] and not t2["category"], t2
 
         # Spam -> Junk is not asserted: Stalwart downloads its spam-filter rules
         # (GTUBE included) from GitHub at start, which fails without Internet
         # ("Resource error"), so nothing is scored as spam in this VM.
         print("gtube (not asserted, no spam rules offline):", got["gtube"])
 
-    with subtest("authenticated submission to oriom.dev goes to the MX queue"):
-        out = mail.succeed("mailtest send 465 shop.amazon@oriom.dev outgoing-local")
+    with subtest("DMARC report to postmaster@ is parsed and kept in the mailbox"):
+        time.sleep(0.5)
+        assert mail.succeed("mailtest report").strip() == "accepted"
+        mail.wait_until_succeeds("mailtest reports | grep -q '\"total\": [1-9]'", timeout=60)
+        print(mail.succeed("mailtest reports"))
+        mail.wait_until_succeeds("mailtest list | grep -q dmarc-report", timeout=60)
+
+    with subtest("Gmail copy: queued for the secret address, sent as the account"):
+        def copies():
+            q = json.loads(mail.succeed("mailtest queue"))
+            items = (q.get("data") or q).get("items", [])
+            return [m for m in items if "${copyTo}" in json.dumps(m)]
+        mail.wait_until_succeeds("mailtest queue | grep -q '${copyTo}'", timeout=120)
+        c = copies()
+        print(json.dumps(c, indent=1))
+        assert len(c) >= 8, len(c)
+        for m in c:
+            assert m.get("return_path") == "owner@oriom.dev", m
+        cfgfile = mail.succeed("systemctl cat stalwart.service | grep -o '/nix/store/[^ ]*stalwart.toml' | head -1").strip()
+        conf = mail.succeed(f"cat {cfgfile}")
+        assert "${copyTo}" not in conf, "copy address in the Nix store"
+        assert "redirect :copy" in conf and "mail-copy-to" in conf, conf
+
+    with subtest("authenticated submission: oriom.dev locally, others to the MX queue"):
+        time.sleep(1.5)
+        out = mail.succeed("mailtest send 465 shop.self@oriom.dev outgoing-local")
         assert out.strip() == "accepted", out
+        time.sleep(1.5)
         out = mail.succeed("mailtest send 465 someone@example.net outgoing-remote")
         assert out.strip() == "accepted", out
         q = mail.succeed("mailtest queue")
-        print(q)
-        assert "shop.amazon@oriom.dev" in q and "someone@example.net" in q, q
-        cfgfile = mail.succeed("systemctl cat stalwart.service | grep -o '/nix/store/[^ ]*stalwart.toml' | head -1").strip()
+        assert "someone@example.net" in q, q
         conf = mail.succeed(f"cat {cfgfile}")
         assert 'ip-lookup = "ipv6_then_ipv4"' in conf and '"::1"' in conf, conf
-        assert "outgoing-local" not in json.dumps(json.loads(mail.succeed("mailtest list")))
+        mail.wait_until_succeeds("mailtest list | grep -q outgoing-local", timeout=60)
 
     with subtest("export for restic"):
         mail.succeed("systemctl start stalwart-export.service")
