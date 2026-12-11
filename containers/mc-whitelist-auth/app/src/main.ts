@@ -9,10 +9,25 @@ import { publicApp } from './web/public.tsx';
 const root = new URL('../', import.meta.url);
 const read = (rel: string) => readFileSync(new URL(rel, root), 'utf8');
 
+/** PostgreSQL may still be starting (its container comes up at the same time). */
+const migrateWhenReady = async (db: ReturnType<typeof createPool>, tries = 60) => {
+  for (let i = 1; ; i += 1) {
+    try {
+      return await migrate(db);
+    } catch (e) {
+      const code = (e as { code?: string }).code;
+      const transient = code === '57P03' || code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN';
+      if (!transient || i >= tries) throw e;
+      console.log(`[mc-auth] database not ready (${code}), retrying (${i}/${tries})`);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+};
+
 const main = async () => {
   const cfg = loadConfig();
   const db = createPool(cfg.dbUrl);
-  await migrate(db);
+  await migrateWhenReady(db);
 
   const statics = {
     'style.css': { type: 'text/css; charset=utf-8', body: STYLE },
