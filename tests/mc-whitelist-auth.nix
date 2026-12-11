@@ -11,7 +11,8 @@
 # not (publicTenants); the admin and authorization ports are not reachable through
 # Caddy; the authorization port is not published on the host and answers only with the
 # token from the mc-whitelist network (as Velocity will); a challenge page does not use
-# its code up; admin sign-in and invite issuance; the app connects as the non-superuser
+# its code up; admin sign-in and invite issuance; the deny list kept on the admin page
+# (stored per tenant and audited); the app connects as the non-superuser
 # role mca_app that owns its tables; restart keeps the data (migrations
 # are idempotent). Passkey and Google sign-in need a browser and Google; their server
 # side is covered by app/src/test/flows.test.ts, which runs in the package build.
@@ -205,6 +206,20 @@ pkgs.testers.runNixOSTest {
         # Admin pages are not reachable through Caddy under any site.
         assert vps.succeed(f"{CADDY} -o /dev/null -w '%{{http_code}}' https://mc.oriom.dev/t/oriom") == "404"
 
+    with subtest("deny list on the admin page"):
+        deny = vps.succeed(f"{A} -o /dev/null -w '%{{http_code}} %{{redirect_url}}' -d csrf={csrf} -d email=Shared@tompedia.jp -d note=vm-test http://127.0.0.1:3004/t/tompedia/deny")
+        assert deny.startswith("303 "), deny
+        assert psql("SELECT tenant_id || ' ' || email || ' ' || created_by FROM mca_deny_email") == "tompedia shared@tompedia.jp admin"
+        assert psql("SELECT detail->>'email' FROM mca_audit WHERE action = 'deny_email_added'") == "shared@tompedia.jp"
+        assert "shared@tompedia.jp" in vps.succeed(f"{A} http://127.0.0.1:3004/t/tompedia")
+        # Only addresses of the tenant's domain; oriom (no Google) has no deny list.
+        vps.succeed(f"{A} -d csrf={csrf} -d email=x@gmail.com http://127.0.0.1:3004/t/tompedia/deny")
+        assert psql("SELECT count(*) FROM mca_deny_email") == "1"
+        assert vps.succeed(f"{A} -o /dev/null -w '%{{http_code}}' -d csrf={csrf} -d email=x@tompedia.jp http://127.0.0.1:3004/t/oriom/deny") == "404"
+        # Without the session's CSRF token nothing changes.
+        assert vps.succeed(f"{A} -o /dev/null -w '%{{http_code}}' -d csrf=wrong -d email=y@tompedia.jp http://127.0.0.1:3004/t/tompedia/deny") == "403"
+        assert psql("SELECT count(*) FROM mca_deny_email") == "1"
+
     with subtest("the app uses its own non-superuser database role"):
         assert psql("SELECT rolsuper OR rolcreatedb OR rolcreaterole FROM pg_roles WHERE rolname = 'mca_app'") == "f"
         owners = psql("SELECT DISTINCT pg_get_userbyid(relowner) FROM pg_class WHERE relname LIKE 'mca%' AND relkind = 'r'")
@@ -215,7 +230,8 @@ pkgs.testers.runNixOSTest {
     with subtest("restart keeps data"):
         vps.succeed("systemctl restart podman-mc-whitelist-auth.service")
         wait_ready()
-        assert psql("SELECT max(version) FROM mca_schema_version") == "1"
+        assert psql("SELECT max(version) FROM mca_schema_version") == "2"
+        assert psql("SELECT count(*) FROM mca_deny_email") == "1"
         _, r = authz({"uuid": PLAYER, "username": "Alice", "host": "mc.oriom.dev"})
         assert r["code"] == code
 
