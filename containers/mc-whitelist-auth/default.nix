@@ -205,10 +205,13 @@ in
         pw=$(cat ${config.sops.secrets.mc-auth-db-password.path})
         # Only letters and digits: it is written into SQL below (openssl rand -hex 32).
         [[ $pw =~ ^[A-Za-z0-9]{32,128}$ ]] || { echo "mc-auth-db-password: use 32-128 letters or digits" >&2; exit 1; }
+        # On first start the image runs a temporary server on the socket only, then
+        # restarts: wait for TCP (the real server) and retry the idempotent SQL below.
         for _ in $(seq 90); do
-          ${podman} exec mc-whitelist-db pg_isready -q -U whitelist_auth -d defaultdb && break
+          ${podman} exec mc-whitelist-db pg_isready -q -h 127.0.0.1 -U whitelist_auth -d defaultdb && break
           sleep 2
         done
+        apply() {
         # Through stdin, so the password is in no command line.
         ${podman} exec -i mc-whitelist-db psql -q -v ON_ERROR_STOP=1 -U whitelist_auth -d defaultdb <<SQL
         DO \$\$ BEGIN
@@ -227,6 +230,13 @@ in
           END LOOP;
         END \$\$;
         SQL
+        }
+        for i in $(seq 15); do
+          apply && exit 0
+          echo "mc-whitelist-auth-db-role: attempt $i failed, retrying" >&2
+          sleep 2
+        done
+        exit 1
       '';
     };
 
