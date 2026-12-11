@@ -310,7 +310,7 @@ export const adminApp = (db: Db, cfg: Config) => {
                   メモ <input name='note' maxlength={200} />
                 </label>{' '}
                 <label>
-                  <input type='checkbox' name='revoke' value='1' /> このアドレスの人の今の登録もすぐ失効させる
+                  <input type='checkbox' name='revoke' value='1' checked /> このアドレスの人の今の登録もすぐ失効させる
                 </label>{' '}
                 <button type='submit'>追加</button>
               </form>
