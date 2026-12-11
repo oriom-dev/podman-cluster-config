@@ -21,6 +21,14 @@
       "action": "accept",
       "src": ["tag:ingress"],
       "dst": ["tag:worker:9925"]
+    },
+    {
+      // Minecraft: Velocity on kagoya-vps to the Paper servers on home-desktop
+      // (oriom.minecraft.servers in hosts/common/minecraft.nix; containers/mc-paper).
+      // The servers run in offline mode behind Velocity's modern forwarding.
+      "action": "accept",
+      "src": ["tag:ingress"],
+      "dst": ["tag:worker:25601", "tag:worker:25602", "tag:worker:25612"]
     }
   ]
 }

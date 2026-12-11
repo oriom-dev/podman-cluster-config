@@ -78,7 +78,7 @@ let
   runDir = name: "/run/mc-paper/${name}";
 in
 {
-  imports = [ ./backup.nix ];
+  imports = [ ./backup.nix ./firewall.nix ];
 
   options.services.mc-paper = {
     enable = lib.mkEnableOption "the Paper servers of oriom.minecraft.servers on this node";
