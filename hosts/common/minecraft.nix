@@ -30,21 +30,51 @@
         # (mc-whitelist-auth README), not here.
       };
       renewal = { month = 4; day = 1; };
-      defaultServer = "tompedia-lobby";
+      # No lobby (memory, above): players land on the main server.
+      defaultServer = "tompedia-main";
     };
   };
 
-  # Logical servers. They all run on home-desktop (stage C builds them); the ports are
-  # on its tailnet address, reachable only from Velocity on kagoya-vps.
+  # Logical servers, all on home-desktop (containers/mc-paper). Memory, measured
+  # 2026-12-11: home-desktop has 7.76 GiB with 7.32 GiB available and no swap, so the
+  # four servers of the first plan (2 lobbies of 1 GiB + 2 mains of 2.5 GiB = 7 GiB)
+  # would not fit. As the owner decided for that case, tompedia has no lobby and lands
+  # on its main server; oriom's lobby is a small flat world. Total 5.8 GiB of limits.
+  # The ports are on the tailnet address, reachable only from Velocity on kagoya-vps.
   oriom.minecraft.servers = {
-    oriom-lobby = { tenants = [ "oriom" ]; role = "lobby"; node = "home-desktop"; port = 25601; memory = "1g"; };
-    oriom-main = { tenants = [ "oriom" ]; role = "main"; node = "home-desktop"; port = 25602; memory = "2560m"; };
-    tompedia-lobby = { tenants = [ "tompedia" ]; role = "lobby"; node = "home-desktop"; port = 25611; memory = "1g"; };
-    tompedia-main = { tenants = [ "tompedia" ]; role = "main"; node = "home-desktop"; port = 25612; memory = "2560m"; };
+    oriom-lobby = {
+      tenants = [ "oriom" ];
+      role = "lobby";
+      node = "home-desktop";
+      port = 25601;
+      memory = "768m";
+      motd = "Oriom lobby";
+      properties = {
+        level-type = "minecraft:flat";
+        generator-settings = builtins.toJSON {
+          layers = [
+            { block = "minecraft:bedrock"; height = 1; }
+            { block = "minecraft:dirt"; height = 2; }
+            { block = "minecraft:grass_block"; height = 1; }
+          ];
+          biome = "minecraft:plains";
+        };
+        gamemode = "adventure";
+        force-gamemode = true;
+        difficulty = "peaceful";
+        spawn-monsters = false;
+        pvp = false;
+        view-distance = 4;
+        simulation-distance = 4;
+        spawn-protection = 64;
+      };
+    };
+    oriom-main = { tenants = [ "oriom" ]; role = "main"; node = "home-desktop"; port = 25602; memory = "2560m"; motd = "Oriom"; };
+    tompedia-main = { tenants = [ "tompedia" ]; role = "main"; node = "home-desktop"; port = 25612; memory = "2560m"; motd = "Tompedia"; };
   };
 
   # Velocity on the VPS, IPv4 and IPv6 (dual stack). The port stays closed until the
-  # owner approves publishing it (stage C).
+  # owner approves publishing it.
   oriom.minecraft.proxy = {
     node = "kagoya-vps";
     port = 25565;

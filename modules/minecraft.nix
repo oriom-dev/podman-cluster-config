@@ -81,7 +81,7 @@ let
     };
   });
 
-  serverType = types.submodule ({ name, ... }: {
+  serverType = types.submodule ({ name, config, ... }: {
     options = {
       tenants = mkOption {
         type = types.nonEmptyListOf types.str;
@@ -93,11 +93,32 @@ let
       };
       node = mkOption {
         type = types.str;
-        description = "Node (hostName) that runs it. Stage C reads this; nothing runs it yet.";
+        description = "Node (hostName) that runs it (containers/mc-paper on that node).";
       };
       port = mkOption {
         type = types.port;
-        description = "Port on the node's tailnet address (allowed only from tag:ingress, stage C).";
+        description = ''
+          Game port on the node's tailnet address. Only Velocity (tag:ingress) may reach
+          it: the node opens it on `backendInterface` only, and the Headscale ACL allows
+          tag:ingress -> tag:worker:<port>.
+        '';
+      };
+      rconPort = mkOption {
+        type = types.port;
+        default = config.port + 10000;
+        defaultText = lib.literalExpression "port + 10000";
+        description = "RCON port for the backup job on the node itself (never opened in the firewall).";
+      };
+      motd = mkOption {
+        type = types.str;
+        default = name;
+        description = "Server list text (players see Velocity's; this shows in logs and /server pings).";
+      };
+      properties = mkOption {
+        type = types.attrsOf (types.oneOf [ types.str types.int types.bool ]);
+        default = { };
+        example = { level-type = "minecraft:flat"; gamemode = "adventure"; };
+        description = "Extra server.properties entries (override the defaults of containers/mc-paper).";
       };
       dataDir = mkOption {
         type = types.str;
@@ -122,6 +143,30 @@ in
       type = types.attrsOf serverType;
       default = { };
     };
+    nodeAddresses = mkOption {
+      type = types.attrsOf types.str;
+      default = {
+        kagoya-vps = "100.64.0.1";
+        home-desktop = "100.64.0.2";
+      };
+      description = ''
+        Address of each node that Velocity uses to reach its servers (the stable Headscale
+        addresses). A server moved to another node is found through this.
+      '';
+    };
+    backendInterface = mkOption {
+      type = types.str;
+      default = "tailscale0";
+      description = "Interface on which a node opens its game ports (the tailnet).";
+    };
+    acceptEula = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        The owner accepts the Minecraft EULA (https://aka.ms/MinecraftEULA) for the
+        servers of this cluster. Paper refuses to start until this is true.
+      '';
+    };
     proxy = {
       node = mkOption {
         type = types.str;
@@ -142,6 +187,28 @@ in
         description = ''
           Open `port` (TCP) on `proxy.node` to the Internet, IPv4 and IPv6 (the NixOS
           firewall applies to both). A new publication: only after the owner's OK.
+        '';
+      };
+      memory = mkOption {
+        type = types.str;
+        default = "512m";
+        description = "Velocity's container memory limit.";
+      };
+      onlineMode = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Velocity checks every player with Mojang (online mode). Only the VM test turns
+          it off (no Internet there). Off in production would let anyone claim any name
+          and UUID.
+        '';
+      };
+      recheckSeconds = mkOption {
+        type = types.ints.between 5 300;
+        default = 30;
+        description = ''
+          Velocity authorizes every connected player again this often, so a revoked,
+          blocked or expired grant disconnects within about this time.
         '';
       };
     };
@@ -182,5 +249,17 @@ in
         let keys = lib.mapAttrsToList (_: s: "${s.node}:${toString s.port}") cfg.servers;
         in lib.length keys == lib.length (lib.unique keys);
       message = "oriom.minecraft.servers: two servers use the same node and port";
-    }];
+    }
+    {
+      assertion =
+        let keys = lib.concatLists (lib.mapAttrsToList (_: s: [ "${s.node}:${toString s.port}" "${s.node}:${toString s.rconPort}" ]) cfg.servers);
+        in lib.length keys == lib.length (lib.unique keys);
+      message = "oriom.minecraft.servers: an RCON port collides with another port on the same node";
+    }]
+    ++ lib.mapAttrsToList
+      (sname: s: {
+        assertion = cfg.nodeAddresses ? ${s.node};
+        message = "oriom.minecraft.servers.${sname}: node ${s.node} has no entry in oriom.minecraft.nodeAddresses";
+      })
+      cfg.servers;
 }
