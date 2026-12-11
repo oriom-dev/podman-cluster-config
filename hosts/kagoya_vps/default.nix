@@ -1,4 +1,4 @@
-{ ... }:
+{ inputs, ... }:
 let
   # The VPS's public addresses (A/AAAA and PTR of mail.oriom.dev). Used for the
   # interface, the IPv6 source route and the mail server's source addresses.
@@ -69,6 +69,11 @@ in
   # IPv6 delivery first, IPv4 as fallback (PTR, AAAA and SPF in place; SPF, DKIM and
   # DMARC pass at Gmail, checked 2026-12-11).
   services.oriom-mail.outboundIPv6 = true;
+  # Webmail at https://mail.oriom.dev/ (gitlab.com/oriom/webmail, phase 1): the static
+  # files plus POST /api/oauth and /auth/token through Caddy. Deploy only after the
+  # owner's OK (new public paths).
+  services.oriom-mail.webmail.enable = true;
+  services.oriom-mail.webmail.package = inputs.webmail.packages.x86_64-linux.webmail;
   # Temporary: remove after the external connectivity investigation (see its README).
   services.omni-tcp-probe.enable = true;
 

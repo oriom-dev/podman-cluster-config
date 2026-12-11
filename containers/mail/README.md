@@ -12,7 +12,7 @@ this server receives `oriom.dev` directly, with a catch-all. The earlier stage 1
 |---|---|
 | Host | `kagoya-vps`, systemd unit `stalwart` (no container) |
 | Public ports | 25/tcp SMTP: any `oriom.dev` address from anyone (catch-all through the `@oriom.dev` alias, delivered locally); other domains are refused at RCPT TO (no relay). 465/tcp submission with implicit TLS (authentication required; MAIL FROM and the From header must be one address of the account, and the same. With the catch-all alias every `oriom.dev` address is the account's, so it can send as any of them; other domains are refused). IPv4 and IPv6 (dual-stack sockets). Nothing else is opened |
-| HTTP | `127.0.0.1:8180` only (JMAP, management API, webadmin). Caddy publishes `https://mail.oriom.dev` with `/.well-known/jmap` and `/jmap/*` only; every other path is 404. Webadmin and management: `ssh -L 8180:127.0.0.1:8180 operator@<vps>`, or on the tailnet (`adminTailnet`, below) |
+| HTTP | `127.0.0.1:8180` only (JMAP, management API, webadmin). Caddy publishes `https://mail.oriom.dev` with `/.well-known/jmap` and `/jmap/*` only, plus the webmail with `webmail.enable` (below); every other path is 404. Webadmin and management: `ssh -L 8180:127.0.0.1:8180 operator@<vps>`, or on the tailnet (`adminTailnet`, below) |
 | TLS | one certificate for `mail.oriom.dev` from `security.acme` (HTTP-01, challenge served by Caddy); Stalwart reads it through systemd credentials and is restarted on renewal |
 | Data | `/var/lib/stalwart` (RocksDB, `stateVersion` 26.05) |
 | Outbound | MX delivery from the fixed addresses `133.18.180.180` and (with `outboundIPv6 = true`) `2406:8c00:0:3462:133:18:180:180`, HELO `mail.oriom.dev`. At most 20 messages per recipient domain per hour and 200 per sender domain per day (mail leaving the server only; excess waits in the queue); DKIM (RSA and Ed25519) for authenticated `oriom.dev` senders, DSNs and Sieve redirects (the Gmail copy) |
@@ -316,6 +316,28 @@ keeps them for `reportAnalysis.retention` (default 30 days).
   to the mailbox as usual (it lands in `Unregistered/postmaster`, or in `Categories/postmaster` if that
   exists). `false`: parsed and stored only.
 
+## Webmail
+
+`webmail.enable` serves the static webmail (gitlab.com/oriom/webmail, pinned in
+`flake.nix` like timep) at `https://mail.oriom.dev/`. What Caddy then publishes:
+
+| Path | Methods | To |
+|---|---|---|
+| `/`, `/<locale>/...`, `/_next/static/*`, `/config.json` | GET | the static files (`config.json` from `webmail.settings`) |
+| `/.well-known/jmap`, `/jmap`, `/jmap/*` | any | Stalwart (as before) |
+| `/api/oauth` | POST | Stalwart: password (+TOTP as `password$123456`) -> one-time code |
+| `/auth/token` | POST | Stalwart: code or refresh token -> access token |
+| other `/api/*`, `/auth/*`, any other method on the two above | | 404 |
+
+Headers: the CSP of the webmail README, HSTS, `nosniff`, `Referrer-Policy: no-referrer`,
+COOP and CORP `same-origin`, a `Permissions-Policy`, no `Server`; `/_next/static/*` is
+cached for a year, everything else `no-cache`; `/jmap/download/*` gets
+`Content-Security-Policy: sandbox; default-src 'none'`. Sign-in goes through Stalwart's normal password check (client address from Caddy's
+`X-Forwarded-For`); check once after the deploy that repeated failures are banned
+as for other logins.
+
+Roll back: set `webmail.enable = false` (the site goes back to JMAP only).
+
 ## Options
 
 | Option | Default | |
@@ -329,6 +351,7 @@ keeps them for `reportAnalysis.retention` (default 30 days).
 | `outboundIPv6` | `false` | deliver over IPv6 too (after the IPv6 PTR and the SPF) |
 | `fallbackAdmin` | `true` | the `admin` fallback account |
 | `adminTailnet.enable` | `false` | webadmin and management API at `https://mail-admin.<tailnet>.ts.net` (above); needs `mail-admin-ts-env` |
+| `webmail.enable` | `false` | the webmail at `https://mail.oriom.dev/` (below); `webmail.package` from the `webmail` flake input |
 
 ## Still to do after the deploy
 

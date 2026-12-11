@@ -6,7 +6,12 @@
 # One VM without Internet. Secrets (admin password, DKIM keys) come from a sops file
 # encrypted at build time with a throwaway age key; the certificate is self-signed
 # (no ACME) and Caddy uses its internal CA. Checks:
-# - only JMAP is reachable through Caddy; management stays on 127.0.0.1:8180;
+# - only JMAP, the webmail and its two sign-in endpoints (POST /api/oauth, POST
+#   /auth/token) are reachable through Caddy; management stays on 127.0.0.1:8180;
+# - the webmail: static files with the CSP and other headers, the meta CSP with
+#   script hashes, config.json, immutable /_next/static, a 404 page; sign-in as the
+#   browser does it (password -> code -> token, refresh, Bearer JMAP); downloads
+#   sandboxed by CSP; registering a category with the webmail's JMAP calls;
 # - port 25 refuses oriom.dev before the domain exists in Stalwart; afterwards it
 #   accepts any oriom.dev address (catch-all) from any source, over IPv4 and IPv6,
 #   and refuses other domains (relay) and the old in.oriom.dev address;
@@ -227,6 +232,62 @@ let
         s.sendmail("noreply-dmarc@example.net", ["postmaster@oriom.dev"], m.as_bytes())
         s.quit()
         print("accepted")
+    elif cmd in ("webmail-signin", "webmail-register"):
+        # What the webmail does in the browser, through Caddy (https://mail.oriom.dev).
+        import subprocess
+        def curl(*args):
+            return subprocess.run(["curl", "-sk", "--resolve", "mail.oriom.dev:443:127.0.0.1", *args],
+                                  check=True, capture_output=True, text=True).stdout
+        if cmd == "webmail-signin":
+            # lib/auth/stalwart-oauth.ts: password -> one-time code -> tokens.
+            password = sys.argv[2] if len(sys.argv) > 2 else "owner-password"
+            basic = base64.b64encode(f"owner:{password}".encode()).decode()
+            out = curl("-w", "\n%{http_code}", "-X", "POST", "-H", "Authorization: Basic " + basic,
+                       "-H", "Content-Type: application/json",
+                       "-d", json.dumps({"type": "code", "client_id": "oriom-webmail",
+                                         "redirect_uri": "https://mail.oriom.dev/"}),
+                       "https://mail.oriom.dev/api/oauth")
+            body, status = out.rsplit("\n", 1)
+            if status != "200":
+                print(json.dumps({"status": int(status)}))
+                sys.exit(0)
+            code = json.loads(body)["data"]["code"]
+            print(curl("-X", "POST", "--data-urlencode", "grant_type=authorization_code",
+                       "--data-urlencode", "code=" + code, "--data-urlencode", "client_id=oriom-webmail",
+                       "--data-urlencode", "redirect_uri=https://mail.oriom.dev/",
+                       "https://mail.oriom.dev/auth/token"))
+        else:
+            # lib/oriom/categories.ts registerCategory, with a Bearer token.
+            cat, token = sys.argv[2], sys.argv[3]
+            def bjmap(calls):
+                out = curl("-X", "POST", "-H", "Authorization: Bearer " + token, "-H", "Content-Type: application/json",
+                           "-d", json.dumps({"using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+                                             "methodCalls": calls}), "https://mail.oriom.dev/jmap/")
+                return json.loads(out)["methodResponses"]
+            acc = account()
+            ids = {v: k for k, v in mailboxes().items()}
+            src, inbox = ids[f"Unregistered/{cat}"], ids["Inbox"]
+            r = bjmap([["Mailbox/set", {"accountId": acc, "create": {"c": {"name": cat, "parentId": ids["Categories"]}}}, "0"]])
+            dst = r[0][1]["created"]["c"]["id"]
+            # A mailbox with mail is not destroyed (onDestroyRemoveEmails false).
+            early = bjmap([["Mailbox/set", {"accountId": acc, "destroy": [src], "onDestroyRemoveEmails": False}, "0"]])
+            q = bjmap([["Email/query", {"accountId": acc, "filter": {"inMailbox": src}, "limit": 500}, "0"]])[0][1]["ids"]
+            patch = {f"mailboxIds/{src}": None, f"mailboxIds/{inbox}": True, f"mailboxIds/{dst}": True}
+            upd = bjmap([["Email/set", {"accountId": acc, "update": {i: patch for i in q}}, "0"]])
+            gone = bjmap([["Mailbox/set", {"accountId": acc, "destroy": [src], "onDestroyRemoveEmails": False}, "0"]])
+            # unregisterCategory reads mailboxIds (Email/get) to tell mail that is only in
+            # Categories/<cat> from mail also in Inbox. inMailboxOtherThan is only
+            # recorded: Stalwart 0.15.5 returns nothing for it here (not as RFC 8621 says).
+            other = bjmap([["Email/query", {"accountId": acc, "filter": {"inMailbox": dst, "inMailboxOtherThan": [dst]}}, "0"]])
+            got = bjmap([["Email/get", {"accountId": acc, "ids": q, "properties": ["mailboxIds"]}, "0"]])
+            print(json.dumps({
+                "early": (early[0][1].get("notDestroyed") or {}).get(src, {}).get("type"),
+                "moved": len(q),
+                "updated": len(upd[0][1].get("updated") or {}),
+                "destroyed": gone[0][1].get("destroyed") == [src],
+                "boxes": sorted(len(e["mailboxIds"]) for e in got[0][1]["list"]),
+                "otherThan": len(other[0][1].get("ids", [])),
+            }))
     elif cmd == "reports":
         print(json.dumps(admin("GET", "/api/reports/dmarc")))
     elif cmd == "queue":
@@ -276,6 +337,10 @@ pkgs.testers.runNixOSTest {
       sourceAddresses = { ipv4 = "127.0.0.1"; ipv6 = "::1"; };
       outboundIPv6 = true;
       adminTailnet.enable = true;
+      webmail = {
+        enable = true;
+        package = inputs.webmail.packages.${pkgs.stdenv.hostPlatform.system}.webmail;
+      };
     };
     virtualisation.oci-containers.containers.mail-admin-ts = {
       image = lib.mkForce "localhost/mail-admin-ts-probe:test";
@@ -365,9 +430,54 @@ pkgs.testers.runNixOSTest {
         print(mail.wait_until_succeeds("${caddyCurl} -o /dev/null -w '%{http_code} %{redirect_url}' https://mail.oriom.dev/.well-known/jmap", timeout=60))
         s = json.loads(mail.succeed("${caddyCurl} -L -u owner:owner-password https://mail.oriom.dev/.well-known/jmap"))
         assert s["apiUrl"].startswith("https://mail.oriom.dev/"), s["apiUrl"]
-        for path in ["/api/principal", "/login", "/", "/manage"]:
+        for path in ["/api/principal", "/login", "/manage", "/api", "/auth/authorize", "/.well-known/oauth-authorization-server"]:
             code = mail.succeed(f"${caddyCurl} -o /dev/null -w '%{{http_code}}' -u admin:test-admin-password https://mail.oriom.dev{path}").strip()
             assert code == "404", (path, code)
+        # The sign-in endpoints answer POST only; the rest of the management API stays closed.
+        for method, path in [("GET", "/api/oauth"), ("GET", "/auth/token"), ("POST", "/api/principal"),
+                             ("POST", "/api/reload"), ("DELETE", "/api/oauth")]:
+            code = mail.succeed(f"${caddyCurl} -o /dev/null -w '%{{http_code}}' -X {method} -u admin:test-admin-password https://mail.oriom.dev{path}").strip()
+            assert code == "404", (method, path, code)
+
+    with subtest("webmail: static site and headers"):
+        hdr = mail.succeed("${caddyCurl} -D - -o /tmp/index.html https://mail.oriom.dev/").lower()
+        print(hdr)
+        assert hdr.startswith("http/2 200"), hdr
+        for want in ["content-security-policy: default-src 'self'", "frame-ancestors 'none'",
+                     "strict-transport-security: max-age=31536000", "x-content-type-options: nosniff",
+                     "referrer-policy: no-referrer", "cross-origin-opener-policy: same-origin",
+                     "cross-origin-resource-policy: same-origin", "permissions-policy: camera=()",
+                     "cache-control: no-cache"]:
+            assert want in hdr, want
+        assert "\nserver:" not in hdr, hdr
+        login = mail.succeed("${caddyCurl} https://mail.oriom.dev/en/login/")
+        assert 'data-csp="inline-hashes"' in login and "script-src 'self' 'sha256-" in login
+        cfgjson = json.loads(mail.succeed("${caddyCurl} https://mail.oriom.dev/config.json"))
+        assert cfgjson == {"appName": "oriom mail", "jmapServerUrl": "", "oauthClientId": "oriom-webmail"}, cfgjson
+        asset = mail.succeed("grep -o '/_next/static/[^\"]*[.]js' /tmp/index.html | head -1").strip()
+        ahdr = mail.succeed(f"${caddyCurl} -D - -o /dev/null https://mail.oriom.dev{asset}").lower()
+        assert "cache-control: public, max-age=31536000, immutable" in ahdr, ahdr
+        code = mail.succeed("${caddyCurl} -o /tmp/nf.html -w '%{http_code}' https://mail.oriom.dev/no/such/page").strip()
+        assert code == "404" and "<html" in mail.succeed("cat /tmp/nf.html").lower(), code
+
+    with subtest("webmail sign-in through Caddy: code, token, refresh, Bearer JMAP"):
+        tok = json.loads(mail.succeed("mailtest webmail-signin"))
+        assert tok.get("access_token") and tok.get("refresh_token") and tok.get("expires_in"), tok
+        at, rt = tok["access_token"], tok["refresh_token"]
+        bad = json.loads(mail.succeed("mailtest webmail-signin wrong-password"))
+        assert bad == {"status": 401}, bad
+        s = json.loads(mail.succeed(f"${caddyCurl} -L -H 'Authorization: Bearer {at}' https://mail.oriom.dev/.well-known/jmap"))
+        assert s["apiUrl"].startswith("https://mail.oriom.dev/"), s
+        ref = json.loads(mail.succeed(f"${caddyCurl} -X POST --data-urlencode grant_type=refresh_token --data-urlencode refresh_token={rt} https://mail.oriom.dev/auth/token"))
+        assert ref.get("access_token"), ref
+        # Downloads are sandboxed when opened directly.
+        acc = s["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+        up = json.loads(mail.succeed(f"echo '<script>alert(1)</script>' | ${caddyCurl} -X POST -H 'Authorization: Bearer {at}' -H 'Content-Type: text/html' --data-binary @- https://mail.oriom.dev/jmap/upload/{acc}/"))
+        blob = up["blobId"]
+        dhdr = mail.succeed(f"${caddyCurl} -D - -o /dev/null -H 'Authorization: Bearer {at}' 'https://mail.oriom.dev/jmap/download/{acc}/{blob}/x.html?accept=text/html'").lower()
+        print(dhdr)
+        assert "content-security-policy: sandbox; default-src 'none'" in dhdr, dhdr
+        webmail_token = at
 
     with subtest("port 25: no relay, no old in.oriom.dev address, size limit"):
         out = send("25 someone@example.net relay")
@@ -456,6 +566,19 @@ pkgs.testers.runNixOSTest {
         u = json.loads(mail.succeed("mailtest list"))["unregistered"]
         assert u["mailboxes"] == ["Unregistered"] and "$cat_news" in u["keywords"], u
         assert "未登録" not in mail.succeed("mailtest list")
+
+    with subtest("webmail: registering a category (the JMAP calls the webmail makes)"):
+        out = json.loads(mail.succeed(f"mailtest webmail-register news {webmail_token}"))
+        print(out)
+        assert {k: v for k, v in out.items() if k != "otherThan"} == {
+            "early": "mailboxHasEmail", "moved": 1, "updated": 1, "destroyed": True, "boxes": [2]}, out
+        f = json.loads(mail.succeed("mailtest list"))["forged"]
+        assert f["mailboxes"] == ["Categories/news", "Inbox"], f
+        # From now on Sieve files news.* into Inbox and Categories/news.
+        assert send("25 news.after@oriom.dev after-register") == "accepted"
+        mail.wait_until_succeeds("mailtest list | grep -q after-register", timeout=60)
+        a = json.loads(mail.succeed("mailtest list"))["after-register"]
+        assert a["mailboxes"] == ["Categories/news", "Inbox"], a
 
     with subtest("DMARC report to postmaster@ is parsed and kept in the mailbox"):
         time.sleep(0.5)

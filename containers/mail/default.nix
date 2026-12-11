@@ -34,6 +34,30 @@ let
       key = "${config.security.acme.certs.${hostname}.directory}/key.pem";
     };
 
+  # The webmail's files with this host's config.json.
+  webmailSite = pkgs.runCommand "oriom-webmail-site" { } ''
+    cp -r ${cfg.webmail.package} $out
+    chmod -R u+w $out
+    cp ${pkgs.writeText "config.json" (builtins.toJSON cfg.webmail.settings)} $out/config.json
+  '';
+  # For the webmail's pages (see the webmail README). img-src https: is for remote
+  # images the user allowed; the mail frame's own CSP blocks them until then.
+  webmailCsp = lib.concatStringsSep "; " [
+    "default-src 'self'"
+    "script-src 'self' 'unsafe-inline'"
+    "style-src 'self' 'unsafe-inline'"
+    "img-src 'self' data: blob: https:"
+    "media-src 'self' blob: https:"
+    "font-src 'self' data:"
+    "connect-src 'self'"
+    "frame-src 'self' blob:"
+    "worker-src 'self' blob:"
+    "object-src 'none'"
+    "base-uri 'none'"
+    "form-action 'self'"
+    "frame-ancestors 'none'"
+  ];
+
   # Expressions are Stalwart's `if/then/else` blocks (TOML arrays of tables).
   ifElse = cond: yes: no: [ { "if" = cond; "then" = yes; } { "else" = no; } ];
 
@@ -253,6 +277,28 @@ in
         type = lib.types.port;
         default = 8181;
         description = "Loopback port of Stalwart's admin HTTP listener (the sidecar's only upstream).";
+      };
+    };
+
+    webmail = {
+      enable = lib.mkEnableOption ''
+        the static webmail (gitlab.com/oriom/webmail) at https://mail.oriom.dev/.
+        Besides the files, Caddy then passes POST /api/oauth and POST /auth/token to
+        Stalwart (sign-in: password and TOTP for a one-time code, code for a token).
+        Publishing it needs the owner's OK'';
+      package = lib.mkOption {
+        type = lib.types.package;
+        description = "The built site: the webmail flake's packages.<system>.webmail.";
+      };
+      settings = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = {
+          appName = "oriom mail";
+          # Empty: JMAP on the same origin.
+          jmapServerUrl = "";
+          oauthClientId = "oriom-webmail";
+        };
+        description = "Served as /config.json (read by the webmail at start).";
       };
     };
 
@@ -590,19 +636,71 @@ in
       # Only the two SMTP ports are public (owner's OK, 2026-12-11).
       networking.firewall.allowedTCPPorts = [ 25 465 ];
 
-      # https://mail.oriom.dev: only JMAP. Management, webadmin and everything else
-      # stays on 127.0.0.1:8180.
+      # https://mail.oriom.dev: JMAP, and with webmail.enable the webmail's files and
+      # the two sign-in endpoints. Management, webadmin and everything else stays on
+      # 127.0.0.1:8180.
       services.caddy.virtualHosts.${hostname} = {
         useACMEHost = lib.mkIf (!cfg.caddyLocalCerts) hostname;
         extraConfig = ''
           @jmap path /.well-known/jmap /jmap /jmap/*
+        '' + lib.optionalString cfg.webmail.enable ''
+          header {
+            Strict-Transport-Security "max-age=31536000; includeSubDomains"
+            X-Content-Type-Options "nosniff"
+            Referrer-Policy "no-referrer"
+            Cross-Origin-Opener-Policy "same-origin"
+            Cross-Origin-Resource-Policy "same-origin"
+            Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+            -Server
+          }
+          # An attachment opened in a tab must not run script on this origin.
+          @download path /jmap/download/*
+          handle @download {
+            header Content-Security-Policy "sandbox; default-src 'none'"
+            reverse_proxy 127.0.0.1:${toString cfg.httpPort}
+          }
+          # Sign-in (lib/auth/stalwart-oauth.ts in the webmail). POST only; the rest
+          # of /api (management) and /auth stays closed.
+          @signin {
+            method POST
+            path /api/oauth /auth/token
+          }
+          handle @signin {
+            reverse_proxy 127.0.0.1:${toString cfg.httpPort}
+          }
+        '' + ''
           handle @jmap {
             reverse_proxy 127.0.0.1:${toString cfg.httpPort}
           }
+        '' + (if cfg.webmail.enable then ''
+          # A named matcher, so that it keeps its place after @signin (Caddy sorts
+          # bare path matchers before named ones).
+          @closed path /api /api/* /auth /auth/*
+          handle @closed {
+            respond 404
+          }
+          handle {
+            root * ${webmailSite}
+            # Every page also carries a meta CSP that allows only its own inline
+            # scripts by hash; both apply, so 'unsafe-inline' here does not let other
+            # inline scripts run (webmail README, "Response headers").
+            header Content-Security-Policy "${webmailCsp}"
+            @immutable path /_next/static/*
+            header @immutable Cache-Control "public, max-age=31536000, immutable"
+            @mutable not path /_next/static/*
+            header @mutable Cache-Control "no-cache"
+            file_server
+          }
+          handle_errors 404 {
+            root * ${webmailSite}
+            rewrite * /404.html
+            file_server
+          }
+        '' else ''
           handle {
             respond 404
           }
-        '';
+        '');
       };
     }
 

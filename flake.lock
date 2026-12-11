@@ -176,7 +176,8 @@
         "nixvim": "nixvim",
         "oriom-dev": "oriom-dev",
         "sops-nix": "sops-nix",
-        "timep": "timep"
+        "timep": "timep",
+        "webmail": "webmail"
       }
     },
     "sops-nix": {
@@ -261,6 +262,27 @@
         "rev": "fe692058b3179cc7b1db18485f15a2f28bb06225",
         "type": "git",
         "url": "ssh://git@gitlab.com/oriom/timep"
+      }
+    },
+    "webmail": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796957600,
+        "narHash": "sha256-jtE7nYFHWz5EhmI6v+bWeu//zaJ1+8v4N8YmH8LMmu8=",
+        "ref": "refs/heads/main",
+        "rev": "151877757be784c5f19e54648238c1afce092cb9",
+        "revCount": 95,
+        "type": "git",
+        "url": "ssh://git@gitlab.com/oriom/webmail"
+      },
+      "original": {
+        "rev": "151877757be784c5f19e54648238c1afce092cb9",
+        "type": "git",
+        "url": "ssh://git@gitlab.com/oriom/webmail"
       }
     }
   },

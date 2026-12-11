@@ -29,6 +29,13 @@
       flake = false;
     };
 
+    # The webmail (static site) served at https://mail.oriom.dev/ (containers/mail).
+    # Pinned like timep: move the rev only after a review. Private, fetched over SSH.
+    webmail = {
+      url = "git+ssh://git@gitlab.com/oriom/webmail?rev=151877757be784c5f19e54648238c1afce092cb9";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
     oriom-dev.url = "github:oriom-dev/oriom-dev";
     oriom-dev.inputs.nixpkgs.follows = "nixpkgs";
   };
