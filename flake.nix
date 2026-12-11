@@ -143,6 +143,14 @@
           inherit (nixpkgs) lib;
           inherit inputs;
         };
+        # Velocity with the gate plugin, the sign-in service and one Paper server
+        # (containers/mc-velocity, containers/mc-paper; 3 QEMU VMs, about 4.5 GB of
+        # RAM; needs KVM).
+        mc-proxy = import ./tests/mc-proxy.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+          inherit inputs;
+        };
         # containers/timep-ingest with and without its secrets (2 QEMU VMs; needs
         # KVM; about 5 minutes after the collector is built).
         timep-ingest = import ./tests/timep-ingest.nix {
