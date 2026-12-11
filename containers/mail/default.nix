@@ -721,7 +721,8 @@ in
           TS_TAILSCALED_EXTRA_ARGS = "--port=0";
           TS_LOCAL_ADDR_PORT = "127.0.0.1:9002";
         };
-        environmentFiles = [ config.sops.secrets.mail-admin-ts-env.path ];
+        # Written by preStart below from the mail-admin-ts-env secret.
+        environmentFiles = [ "/run/mail-admin-ts/env" ];
         volumes = [
           "/var/lib/mail-admin-ts:/var/lib/tailscale"
           "${adminServe}:/config:ro"
@@ -745,6 +746,19 @@ in
 
       systemd.services.podman-mail-admin-ts = lib.mkIf ts.enable {
         after = [ "stalwart.service" ];
+        # The secret may hold `TS_AUTHKEY=tskey-auth-...` or the bare key; podman's
+        # env file needs the first form (a bare key would be read as a variable name
+        # and tailscaled would fall back to an interactive login).
+        preStart = lib.mkBefore ''
+          install -d -m 0700 /run/mail-admin-ts
+          umask 077
+          secret=${config.sops.secrets.mail-admin-ts-env.path}
+          if grep -q '^TS_AUTHKEY=' "$secret"; then
+            cp "$secret" /run/mail-admin-ts/env
+          else
+            printf 'TS_AUTHKEY=%s\n' "$(tr -d '\r\n' < "$secret")" > /run/mail-admin-ts/env
+          fi
+        '';
       };
 
       systemd.tmpfiles.rules = lib.mkIf ts.enable [

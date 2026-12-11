@@ -65,7 +65,8 @@ let
       echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
       # A block scalar on purpose: the value ends with a newline.
       echo 'mail-copy-to: |'; echo '  ${copyTo}'
-      echo 'mail-admin-ts-env: TS_AUTHKEY=tskey-auth-test-not-real'
+      # The bare key, as the owner stored it (TS_AUTHKEY=... works too).
+      echo 'mail-admin-ts-env: tskey-auth-test-not-real'
     } > plain.yaml
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
       --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
@@ -756,6 +757,8 @@ pkgs.testers.runNixOSTest {
         assert "127.0.0.1:8181" in ss and "*:8181" not in ss and "0.0.0.0:8181" not in ss, ss
         mail.wait_for_unit("podman-mail-admin-ts.service")
         mail.succeed("test \"$(stat -c %a /run/secrets/mail-admin-ts-env)\" = 400")
+        mail.succeed("test \"$(stat -c %a /run/mail-admin-ts/env)\" = 600")
+        mail.succeed("grep -qx 'TS_AUTHKEY=tskey-auth-test-not-real' /run/mail-admin-ts/env")
         mail.wait_until_succeeds("podman exec mail-admin-ts true", timeout=60)
         r = json.loads(mail.succeed("podman exec mail-admin-ts python3 /probe.py"))
         print(r)

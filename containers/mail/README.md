@@ -64,7 +64,7 @@ creates or reads it. Names and formats:
 | `mail-dkim-rsa` | PEM from `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048` |
 | `mail-dkim-ed25519` | PEM from `openssl genpkey -algorithm ed25519` |
 | `mail-copy-to` | optional: the Gmail address for the Gmail copy (one address, nothing else) |
-| `mail-admin-ts-env` | only with `adminTailnet.enable`: one line `TS_AUTHKEY=tskey-auth-...` (see "Webadmin on the tailnet"). Not listed in `services.oriom-mail.secrets` |
+| `mail-admin-ts-env` | only with `adminTailnet.enable`: the auth key, `tskey-auth-...` or `TS_AUTHKEY=tskey-auth-...` (see "Webadmin on the tailnet"); the service writes `/run/mail-admin-ts/env` from it. Not listed in `services.oriom-mail.secrets` |
 
 1. Edit with `./bin/secret-edit.sh mail` (first time:
    `nix develop -c sops --config .sops.yaml containers/mail/secrets.yaml`). PEM keys as
@@ -202,8 +202,10 @@ not involved. About 25–40 MB of memory (cluster-dashboard-ts uses about 26 MB;
 4. `./bin/secret-edit.sh mail`, add one line (the whole value on it, no quotes needed):
 
    ```yaml
-   mail-admin-ts-env: TS_AUTHKEY=tskey-auth-...
+   mail-admin-ts-env: tskey-auth-...
    ```
+
+   (`TS_AUTHKEY=tskey-auth-...` works too.)
 
 5. `services.oriom-mail.adminTailnet.enable = true;` in `hosts/kagoya_vps/default.nix`,
    commit both and deploy. Check: `systemctl status podman-mail-admin-ts`, the device
