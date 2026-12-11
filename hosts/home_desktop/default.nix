@@ -16,7 +16,16 @@ in
     "${modulesPath}/virtualisation/hyperv-image.nix"
     ../../containers/backup-receiver
     ../../containers/cluster-dashboard
+    ../../containers/mc-paper
   ];
+
+  # Minecraft servers of oriom.minecraft.servers with node = "home-desktop"
+  # (containers/mc-paper). They start only once the owner has added the forwarding
+  # secret (listed below) and accepted the EULA (oriom.minecraft.acceptEula).
+  services.mc-paper.enable = true;
+  services.mc-paper.secrets = [ ];
+  # Daily world snapshots; enable with the backup secrets (containers/mc-paper/README.md).
+  services.mc-paper.backup.enable = false;
 
   virtualisation.hypervGuest.enable = true;
 
