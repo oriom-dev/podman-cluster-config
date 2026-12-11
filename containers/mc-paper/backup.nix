@@ -73,7 +73,7 @@ in
 
           rcon() { # server port password-file command...
             local port=$2 pw=$3; shift 3
-            MCRCON_PASS=$(cat "$pw") timeout 60 mcrcon -H 127.0.0.1 -P "$port" "$@"
+            MCRCON_PASS=$(cat "$pw") timeout 60 mcrcon -H ${mc.nodeAddresses.${config.networking.hostName}} -P "$port" "$@"
           }
           paused=()
           resume() {

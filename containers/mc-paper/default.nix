@@ -40,7 +40,10 @@ let
     (k: v: "${k}=${propertyValue v}\n")
     ({
       server-port = s.port;
-      server-ip = "";
+      # Game port and RCON only on the node's tailnet address (never 0.0.0.0): RCON is
+      # then reachable from the node itself and, through the tailnet, only if both the
+      # firewall (game ports only) and the ACL let it through, which they do not.
+      server-ip = mc.nodeAddresses.${s.node};
       online-mode = false;
       enforce-secure-profile = true;
       prevent-proxy-connections = false;
@@ -167,7 +170,7 @@ in
           "--user=${toString uid}:${toString uid}"
           "--read-only"
           "--mount=type=tmpfs,destination=/run/paper,tmpfs-size=16m,tmpfs-mode=0700,U=true"
-          "--tmpfs=/tmp:rw,nosuid,nodev,size=256m,mode=1777"
+          "--tmpfs=/tmp:rw,nosuid,nodev,size=64m,mode=1777"
           "--cap-drop=ALL"
           "--security-opt=no-new-privileges"
           "--pids-limit=512"
@@ -190,6 +193,11 @@ in
           ${pkgs.coreutils}/bin/head -c 24 /dev/urandom | ${pkgs.coreutils}/bin/base64 | ${pkgs.coreutils}/bin/tr -d '/+=\n' \
             > ${runDir name}/rcon-password
           chown ${toString uid}:${toString uid} ${runDir name}/rcon-password
+          # server-ip is the tailnet address: wait until the interface has it.
+          for _ in $(${pkgs.coreutils}/bin/seq 90); do
+            ${pkgs.iproute2}/bin/ip -o addr show | ${pkgs.gnugrep}/bin/grep -qF " ${mc.nodeAddresses.${s.node}}/" && break
+            sleep 2
+          done
         '';
       }))
       servers

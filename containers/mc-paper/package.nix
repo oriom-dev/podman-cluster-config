@@ -40,6 +40,8 @@ let
     secret=$(cat /run/secrets/mc-paper/forwarding-secret)
     rcon=$(cat /run/secrets/mc-paper/rcon-password)
     case "$secret$rcon" in *"'"*|*$'\n'*) echo "secrets must be one line without quotes" >&2; exit 1 ;; esac
+    # Substituted with sed below: letters and digits only (openssl rand -hex 32).
+    case "$secret" in ""|*[!A-Za-z0-9]*) echo "forwarding secret: use letters and digits only" >&2; exit 1 ;; esac
     { cat /etc/paper/server.properties; echo "rcon.password=$rcon"; } > "$cfg/server.properties"
     sed "s|@FORWARDING_SECRET@|$secret|" /etc/paper/paper-global.yml > "$cfg/paper/paper-global.yml"
     cd /data
