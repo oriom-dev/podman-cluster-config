@@ -60,9 +60,9 @@ in
     ipv4 = publicIPv4;
     ipv6 = publicIPv6;
   };
-  # IPv6 delivery: set true once the SPF of oriom.dev includes a:mail.oriom.dev (the
-  # IPv6 PTR is set; README).
-  services.oriom-mail.outboundIPv6 = false;
+  # IPv6 delivery first, IPv4 as fallback (PTR, AAAA and SPF in place; SPF, DKIM and
+  # DMARC pass at Gmail, checked 2026-12-11).
+  services.oriom-mail.outboundIPv6 = true;
   # Temporary: remove after the external connectivity investigation (see its README).
   services.omni-tcp-probe.enable = true;
 
