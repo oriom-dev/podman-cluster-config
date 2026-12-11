@@ -5,6 +5,7 @@
 #            oriom.dev from anyone, catch-all, delivered locally. Without it,
 #            oriom.dev recipients are refused unless the session is authenticated.
 #   465/tcp  SMTP submission, implicit TLS, public (authentication required).
+#   993/tcp  IMAP, implicit TLS 1.3 only, public (`imap.enable`). No 143, no STARTTLS.
 #   127.0.0.1:8180  HTTP (JMAP, management, webadmin). Caddy publishes only the JMAP
 #            paths at https://mail.oriom.dev; the rest is reached over SSH
 #            (`ssh -L 8180:127.0.0.1:8180`).
@@ -136,7 +137,18 @@ let
     "report.tls.*" "auth.arc.seal" "auth.arc.seal.*"
     "resolver.public-suffix" "resolver.public-suffix.*"
     "resolver.type" "spam-filter.resource" "webadmin.*"
+    "tracing.level.*"
   ];
+
+  # Per-address connection limits for the public mail ports, ahead of the NixOS
+  # firewall's accept rules (iptables; the chain is rebuilt on every firewall start).
+  # Only new connections are counted; IPv6 per /64.
+  lim = cfg.connectionLimits;
+  mailPorts = lib.concatMapStringsSep "," toString ([ 25 465 ] ++ lib.optional cfg.imap.enable 993);
+  limitRules = cmd: mask: name: ''
+    ${cmd} -I nixos-fw 1 ! -i lo -p tcp -m multiport --dports ${mailPorts} -m conntrack --ctstate NEW -m hashlimit --hashlimit-name ${name} --hashlimit-mode srcip --hashlimit-srcmask ${toString mask} --hashlimit-above ${toString lim.newPerMinute}/minute --hashlimit-burst ${toString lim.burst} -j DROP
+    ${cmd} -I nixos-fw 1 ! -i lo -p tcp -m multiport --dports ${mailPorts} -m conntrack --ctstate NEW -m connlimit --connlimit-above ${toString lim.perAddress} --connlimit-mask ${toString mask} -j REJECT --reject-with tcp-reset
+  '';
 in
 {
   options.services.oriom-mail = {
@@ -175,6 +187,53 @@ in
       type = lib.types.attrsOf lib.types.str;
       default = { rsa = "s2026r"; ed25519 = "s2026e"; };
       description = "DKIM selectors; the DNS records are <selector>._domainkey.oriom.dev.";
+    };
+
+    imap.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        IMAP on 993/tcp for mail clients (Thunderbird), public over IPv4 and IPv6:
+        implicit TLS with TLS 1.3 only. No 143 and no STARTTLS. Accounts should have
+        TOTP set, so that only app passwords work here (README).
+      '';
+    };
+
+    gmailImport.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Install `oriom-gmail-import` (lib/mail/gmail-import.py): copies the oriom.dev
+        mail Cloudflare forwarded to Gmail into a Stalwart account, filed like received
+        mail. Run by hand, once (README, "Import from Gmail"); nothing runs by itself.
+      '';
+    };
+
+    connectionLimits = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Firewall limits per client address (IPv4, IPv6 /64) on the public mail ports
+          (25, 465, 993): concurrent connections and new connections per minute. Over
+          the limit, new connections are reset (concurrent) or dropped (rate).
+        '';
+      };
+      perAddress = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 20;
+        description = "Concurrent connections per address.";
+      };
+      newPerMinute = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 60;
+        description = "New connections per address and minute (after the burst).";
+      };
+      burst = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 120;
+        description = "New connections an address may open at once before the rate applies.";
+      };
     };
 
     gmailCopy.enable = lib.mkOption {
@@ -311,6 +370,9 @@ in
           # Empty: JMAP on the same origin.
           jmapServerUrl = "";
           oauthClientId = "oriom-webmail";
+          # Only the Authentication-Results header Stalwart writes (server.hostname)
+          # is shown, never one the sender added.
+          authServId = hostname;
         };
         description = "Served as /config.json (read by the webmail at start).";
       };
@@ -361,14 +423,26 @@ in
           server = {
             hostname = hostname;
             listener = {
+              # Upper bounds per listener (Stalwart's default is 8192), so a flood
+              # cannot hold every task and the memory limit below.
               smtp = {
                 bind = [ "[::]:25" ];
                 protocol = "smtp";
+                max-connections = 512;
               };
               submissions = {
                 bind = [ "[::]:465" ];
                 protocol = "smtp";
                 tls.implicit = true;
+                max-connections = 128;
+              };
+              imaps = lib.mkIf cfg.imap.enable {
+                bind = [ "[::]:993" ];
+                protocol = "imap";
+                tls.implicit = true;
+                # rustls: TLS 1.2 and 1.3 with AEAD ciphers only; 993 takes 1.3 only.
+                tls.disable-protocols = [ "TLSv1.2" ];
+                max-connections = 256;
               };
               http = {
                 bind = [ "127.0.0.1:${toString cfg.httpPort}" ];
@@ -380,6 +454,18 @@ in
               };
             };
           };
+
+          # No ban for failed logins (owner's decision, 2026-12-11): it counts per IP
+          # and per login name, so an attacker who changes IP is not stopped, while the
+          # owner can be locked out. Logins are protected by TOTP (the main password
+          # alone does not work for IMAP/SMTP) and long app passwords; floods by the
+          # firewall limits (connectionLimits) and max-connections. The other bans
+          # (scan: HTTP scanner paths, abuse: failed RCPT, loiter: idle SMTP sessions)
+          # stay at Stalwart's defaults: normal mail clients do not trigger them.
+          server.auto-ban.auth.rate = "false";
+          # Failed logins are logged (Stalwart logs them at debug level otherwise):
+          # "Authentication failed" with the client address and the login name.
+          tracing.level."auth.failed" = "info";
 
           certificate.default = {
             cert = cred "tls-cert";
@@ -557,6 +643,12 @@ in
         };
       };
 
+      environment.systemPackages = lib.mkIf cfg.gmailImport.enable [
+        (pkgs.writeShellScriptBin "oriom-gmail-import" ''
+          exec ${pkgs.python3}/bin/python3 ${../../lib/mail/gmail-import.py} "$@"
+        '')
+      ];
+
       assertions = [ {
         assertion = cfg.gmailCopy.enable -> has "mail-copy-to";
         message = "services.oriom-mail.gmailCopy needs \"mail-copy-to\" in services.oriom-mail.secrets.";
@@ -659,8 +751,10 @@ in
         "d /var/lib/mail-admin-ts 0700 root root -"
       ];
 
-      # Only the two SMTP ports are public (owner's OK, 2026-12-11).
-      networking.firewall.allowedTCPPorts = [ 25 465 ];
+      # Public: the two SMTP ports, and IMAP with imap.enable (owner's OK, 2026-12-11).
+      networking.firewall.allowedTCPPorts = [ 25 465 ] ++ lib.optional cfg.imap.enable 993;
+      networking.firewall.extraCommands = lib.mkIf lim.enable
+        (limitRules "iptables" 32 "mail4" + limitRules "ip6tables" 64 "mail6");
 
       # https://mail.oriom.dev: JMAP, and with webmail.enable the webmail's files and
       # the two sign-in endpoints. Management, webadmin and everything else stays on

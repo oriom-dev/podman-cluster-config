@@ -60,8 +60,14 @@ in
   # stays in secrets.yaml and in the list above: set this back to true to recover.
   services.oriom-mail.fallbackAdmin = false;
   # Webadmin on the Tailscale tailnet (svc:mail-admin; owner's OK, 2026-12-11, tailnet
-  # only). Set to true once mail-admin-ts-env is in secrets.yaml (README).
-  services.oriom-mail.adminTailnet.enable = false;
+  # only; mail-admin-ts-env is in secrets.yaml).
+  services.oriom-mail.adminTailnet.enable = true;
+  # IMAP for mail clients on 993, implicit TLS 1.3 only, public (owner's decision,
+  # 2026-12-11). Accounts use TOTP, so only app passwords work there (README).
+  services.oriom-mail.imap.enable = true;
+  # oriom-gmail-import for the one-time import of the mail Cloudflare forwarded to
+  # Gmail (owner runs it; README "Import from Gmail").
+  services.oriom-mail.gmailImport.enable = true;
   services.oriom-mail.sourceAddresses = {
     ipv4 = publicIPv4;
     ipv6 = publicIPv6;

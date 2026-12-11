@@ -35,6 +35,15 @@
 #   admin listener (127.0.0.1:8181, loopback only); URLs in responses follow the
 #   listener (tailnet name on 8181, mail.oriom.dev on 8180). tailscaled itself cannot
 #   run offline: a stand-in image takes the sidecar's place;
+# - IMAP: 993 only (no 143), implicit TLS 1.3 only (1.2 refused) over IPv4 and IPv6;
+#   no ban for failed logins (120 failures from one address, then a correct login
+#   works), and failed logins are in the journal; the firewall's connection limits
+#   are in place for 25, 465 and 993;
+# - the webmail's config.json names Stalwart's authserv-id;
+# - gmail-import.py against a fake Gmail (another Stalwart account over IMAP 993):
+#   dry-run counts, Cloudflare-forwarded mail only, gmailCopy copies, mail already
+#   here and mail after --until skipped, filed like received mail (Categories,
+#   Unregistered, Junk) with its date and flags; a second run imports nothing; --undo;
 # - stalwart-export.service writes a dump and starts Stalwart again;
 # - no configuration errors in the log (Sieve, DKIM keys, certificate).
 { pkgs, lib, inputs, ... }:
@@ -151,7 +160,7 @@ let
                                           "header:X-Oriom-Original-To:asText:all",
                                           "header:X-Oriom-Category:asText:all",
                                           "header:X-Oriom-Envelope-To:asText:all",
-                                          "header:Delivered-To:asText:all"]}, "g"]])
+                                          "header:Delivered-To:asText:all", "receivedAt"]}, "g"]])
         out = {}
         for e in res[1][1]["list"]:
             out[e["subject"]] = {
@@ -161,6 +170,7 @@ let
                 "category": e["header:X-Oriom-Category:asText:all"],
                 "envto": e["header:X-Oriom-Envelope-To:asText:all"],
                 "delivered": e["header:Delivered-To:asText:all"],
+                "receivedAt": e["receivedAt"],
             }
         print(json.dumps(out, ensure_ascii=False))
     elif cmd == "send":
@@ -288,6 +298,108 @@ let
                 "boxes": sorted(len(e["mailboxIds"]) for e in got[0][1]["list"]),
                 "otherThan": len(other[0][1].get("ids", [])),
             }))
+    elif cmd == "fakegmail":
+        # A stand-in for Gmail: account "gmailfake" with "All Mail" and "Spam", read by
+        # gmail-import.py over IMAP 993. Headers as Gmail stores mail that Cloudflare
+        # Email Routing forwarded (and mail that did not come that way).
+        admin("POST", "/api/principal", {"type": "individual", "name": "gmailfake",
+                                         "secrets": ["gmail-password"], "roles": ["user"]})
+        def greq(method, path, body=None, ctype="application/json"):
+            return req(method, path, body, "gmailfake", "gmail-password", ctype)
+        s = greq("GET", "/.well-known/jmap")
+        acc = s["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+        def gjmap(calls):
+            return greq("POST", "/jmap/", {"using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"],
+                                           "methodCalls": calls})["methodResponses"]
+        r = gjmap([["Mailbox/set", {"accountId": acc, "create": {"a": {"name": "All Mail"}, "s": {"name": "Spam"}}}, "0"]])
+        box = {k: v["id"] for k, v in r[0][1]["created"].items()}
+        top = "Received: by 2002:a05:6000:1:b0:1 with SMTP id x1;\r\n        Tue, 1 Oct 2024 10:00:01 -0700 (PDT)\r\n"
+        def cf(for_=""):
+            return ("Received: from a1-2.mx.cloudflare.net (a1-2.mx.cloudflare.net. [104.30.0.1])\r\n"
+                    f"        by mx.google.com with ESMTPS id y1{for_};\r\n        Tue, 1 Oct 2024 10:00:00 -0700 (PDT)\r\n")
+        xff = lambda a: f"X-Forwarded-To: fake@gmail.example\r\nX-Forwarded-For: {a} fake@gmail.example\r\n"
+        msgs = [
+            # subject, folder, headers, To, Message-ID, receivedAt, keywords
+            ("gi-reg", "a", top + cf() + xff("shop.old@oriom.dev"), "shop.old@oriom.dev", "gi-reg", "2024-10-01T17:00:00Z", ["$seen"]),
+            ("gi-unreg", "a", top + cf() + xff("promo.old@oriom.dev"), "promo.old@oriom.dev", "gi-unreg", "2024-10-02T17:00:00Z", ["$flagged"]),
+            ("gi-for", "a", top + cf(" for <bank.x@oriom.dev>"), "Someone <list@example.org>", "gi-for", "2024-10-03T17:00:00Z", []),
+            ("gi-guess", "a", top + cf(), "travel.y@oriom.dev", "gi-guess", "2024-10-04T17:00:00Z", []),
+            ("gi-two", "a", top + cf() + xff("shop.a@oriom.dev, news.b@oriom.dev"), "shop.a@oriom.dev", "gi-two", "2024-10-05T17:00:00Z", []),
+            ("gi-direct", "a", top + "Received: from mail-sor-f41.google.com (mail-sor-f41.google.com. [209.85.220.41])\r\n        by mx.google.com with SMTPS id z1;\r\n        Tue, 1 Oct 2024 10:00:00 -0700\r\n",
+             "fake@gmail.example", "gi-direct", "2024-10-06T17:00:00Z", []),
+            ("gi-copy", "a", top + "Received: from mail.oriom.dev (mail.oriom.dev. [133.18.180.180])\r\n        by mx.google.com with ESMTPS id c1;\r\n        Fri, 11 Dec 2026 01:00:00 +0000\r\nX-Oriom-Original-To: shop.new@oriom.dev\r\nX-Oriom-Category: shop\r\n",
+             "shop.new@oriom.dev", "gi-copy", "2026-12-11T01:00:00Z", []),
+            # The same Message-ID as "registered", already delivered here.
+            ("gi-dup", "a", top + cf() + xff("shop.amazon@oriom.dev"), "shop.amazon@oriom.dev", "registered", "2026-12-10T12:00:00Z", []),
+            ("gi-new", "a", top + cf() + xff("shop.late@oriom.dev"), "shop.late@oriom.dev", "gi-new", "2026-12-20T12:00:00Z", []),
+            ("gi-spam", "s", top + cf() + xff("shop.spam2@oriom.dev"), "shop.spam2@oriom.dev", "gi-spam", "2026-12-01T12:00:00Z", []),
+        ]
+        for subject, folder, headers, to, mid, received, kw in msgs:
+            raw = (headers + f"From: Sender <sender@example.com>\r\nTo: {to}\r\nSubject: {subject}\r\n"
+                   f"Message-ID: <{mid}@example.com>\r\nDate: Tue, 1 Oct 2024 10:00:00 -0700\r\n\r\nHello {subject}\r\n").encode()
+            up = greq("POST", f"/jmap/upload/{acc}/", raw, ctype="message/rfc822")
+            r = gjmap([["Email/import", {"accountId": acc, "emails": {"e": {
+                "blobId": up["blobId"], "mailboxIds": {box[folder]: True},
+                "keywords": {k: True for k in kw}, "receivedAt": received}}}, "0"]])
+            assert "e" in r[0][1].get("created", {}), r
+        print("ok")
+    elif cmd == "tls":
+        # tls HOST VERSION: the IMAP greeting over implicit TLS with only that version.
+        import socket
+        host, version = sys.argv[2], sys.argv[3]
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        v = {"1.2": ssl.TLSVersion.TLSv1_2, "1.3": ssl.TLSVersion.TLSv1_3}[version]
+        ctx.minimum_version = ctx.maximum_version = v
+        try:
+            with socket.create_connection((host, 993), timeout=10) as raw:
+                with ctx.wrap_socket(raw) as t:
+                    print(json.dumps({"ok": True, "version": t.version(), "greeting": t.recv(200).decode(errors="replace")}))
+        except (ssl.SSLError, OSError) as e:
+            print(json.dumps({"ok": False, "error": type(e).__name__}))
+    elif cmd == "imap-fail":
+        # imap-fail SOURCE N: N connections from SOURCE, 3 wrong passwords each.
+        import imaplib, socket
+        src, n = sys.argv[2], int(sys.argv[3])
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        out = {"failed": 0, "refused": 0}
+        for _ in range(n):
+            try:
+                raw = socket.create_connection((src, 993), timeout=10, source_address=(src, 0))
+                t = ctx.wrap_socket(raw)
+                f = t.makefile("rb")
+                f.readline()
+                for k in range(3):
+                    t.sendall(f"a{k} LOGIN owner wrong-{k}\r\n".encode())
+                    line = f.readline()
+                    if line.startswith(f"a{k} NO".encode()) or line.startswith(f"a{k} BAD".encode()):
+                        out["failed"] += 1
+                    if not line:
+                        break
+                t.close()
+            except (ssl.SSLError, OSError):
+                out["refused"] += 1
+        print(json.dumps(out))
+    elif cmd == "imap-login":
+        # imap-login SOURCE: log in as owner over 993 from SOURCE; prints INBOX's count.
+        import imaplib
+        src = sys.argv[2]
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        class Src(imaplib.IMAP4_SSL):
+            def _create_socket(self, timeout):
+                import socket
+                raw = socket.create_connection((self.host, self.port), timeout, source_address=(src, 0))
+                return self.ssl_context.wrap_socket(raw, server_hostname=self.host)
+        m = Src(src, 993, ssl_context=ctx, timeout=10)
+        m.login("owner", "owner-password")
+        typ, data = m.select("INBOX", readonly=True)
+        print(json.dumps({"login": True, "inbox": int(data[0])}))
+        m.logout()
     elif cmd == "reports":
         print(json.dumps(admin("GET", "/api/reports/dmarc")))
     elif cmd == "queue":
@@ -322,7 +434,9 @@ pkgs.testers.runNixOSTest {
     ];
     virtualisation.memorySize = 2048;
     virtualisation.diskSize = 4096;
-    environment.systemPackages = [ helper pkgs.curl ];
+    environment.systemPackages = [ helper pkgs.curl pkgs.openssl ];
+    # gmail-import.py checks the IMAP certificate (CN mail.oriom.dev) against --cafile.
+    networking.hosts."127.0.0.1" = [ "mail.oriom.dev" ];
 
     services.oriom-mail = {
       enable = true;
@@ -337,6 +451,8 @@ pkgs.testers.runNixOSTest {
       sourceAddresses = { ipv4 = "127.0.0.1"; ipv6 = "::1"; };
       outboundIPv6 = true;
       adminTailnet.enable = true;
+      imap.enable = true;
+      gmailImport.enable = true;
       webmail = {
         enable = true;
         package = inputs.webmail.packages.${pkgs.stdenv.hostPlatform.system}.webmail;
@@ -384,7 +500,7 @@ pkgs.testers.runNixOSTest {
     start_all()
     mail.wait_for_unit("stalwart.service")
     mail.wait_for_unit("caddy.service")
-    for port in [25, 465, 8180, 443]:
+    for port in [25, 465, 993, 8180, 443]:
         mail.wait_for_open_port(port)
 
     with subtest("listeners: 8180 on loopback only, SMTP on all addresses"):
@@ -394,8 +510,11 @@ pkgs.testers.runNixOSTest {
         assert "0.0.0.0:8180" not in ss and "[::]:8180" not in ss and "*:8180" not in ss
         # SMTP on IPv6 (and IPv4 through the same dual-stack sockets).
         # Dual-stack sockets show as *:25 (or [::]:25 with v6only).
-        for port in ("25", "465"):
+        for port in ("25", "465", "993"):
             assert f"*:{port} " in ss or f"[::]:{port} " in ss, ss
+        # No plain IMAP, no STARTTLS port, no ManageSieve.
+        for port in ("143", "4190"):
+            assert f":{port} " not in ss, (port, ss)
 
     import time
     def send(args, env=""):
@@ -453,7 +572,8 @@ pkgs.testers.runNixOSTest {
         login = mail.succeed("${caddyCurl} https://mail.oriom.dev/en/login/")
         assert 'data-csp="inline-hashes"' in login and "script-src 'self' 'sha256-" in login
         cfgjson = json.loads(mail.succeed("${caddyCurl} https://mail.oriom.dev/config.json"))
-        assert cfgjson == {"appName": "oriom mail", "jmapServerUrl": "", "oauthClientId": "oriom-webmail"}, cfgjson
+        assert cfgjson == {"appName": "oriom mail", "jmapServerUrl": "", "oauthClientId": "oriom-webmail",
+                           "authServId": "mail.oriom.dev"}, cfgjson
         asset = mail.succeed("grep -o '/_next/static/[^\"]*[.]js' /tmp/index.html | head -1").strip()
         ahdr = mail.succeed(f"${caddyCurl} -D - -o /dev/null https://mail.oriom.dev{asset}").lower()
         assert "cache-control: public, max-age=31536000, immutable" in ahdr, ahdr
@@ -645,6 +765,83 @@ pkgs.testers.runNixOSTest {
         assert direct["issuer"].startswith("https://mail.oriom.dev"), direct
         conf = mail.succeed(f"cat {cfgfile}")
         assert "tskey" not in conf
+
+    with subtest("IMAP 993: TLS 1.3 only, IPv4 and IPv6"):
+        for host in ("127.0.0.1", "::1"):
+            r = json.loads(mail.succeed(f"mailtest tls {host} 1.3"))
+            assert r["ok"] and r["version"] == "TLSv1.3" and r["greeting"].startswith("* OK"), r
+            r = json.loads(mail.succeed(f"mailtest tls {host} 1.2"))
+            assert not r["ok"], r
+        mail.fail("${pkgs.netcat}/bin/nc -z -w 3 127.0.0.1 143")
+
+    with subtest("firewall: connection limits on the public mail ports"):
+        # iptables prints 60/minute as 1/sec and leaves out the default /32 mask.
+        for cmd, mask, name in (("iptables", "32", "mail4"), ("ip6tables", "64", "mail6")):
+            rules = mail.succeed(f"{cmd} -S nixos-fw")
+            print(rules)
+            assert "--dports 25,465,993" in rules, rules
+            assert f"--connlimit-above 20 --connlimit-mask {mask}" in rules, rules
+            assert "--hashlimit-above 1/sec --hashlimit-burst 120" in rules and f"--hashlimit-name {name}" in rules, rules
+        assert "--hashlimit-srcmask 64" in mail.succeed("ip6tables -S nixos-fw")
+        assert "--dport 993 -j nixos-fw-accept" in mail.succeed("iptables -S nixos-fw")
+
+    with subtest("no ban for failed logins; failures are logged"):
+        # Loopback is never banned by Stalwart: use the VM's own eth1 address.
+        ip = mail.succeed("ip -4 -o addr show dev eth1 | awk '{print $4}' | cut -d/ -f1").strip()
+        r = json.loads(mail.succeed(f"mailtest imap-fail {ip} 40"))
+        print(r)
+        # Stalwart's default would ban this address after 100 failures.
+        assert r["failed"] >= 110 and r["refused"] == 0, r
+        r = json.loads(mail.succeed(f"mailtest imap-login {ip}"))
+        assert r["login"], r
+        assert send("25 shop.afterfail@oriom.dev after-fail", f"MAILTEST_SOURCE={ip}") == "accepted"
+        nfail = mail.succeed("journalctl -u stalwart.service -o json --no-pager | grep -c 'Authentication failed' || true").strip()
+        print("failed logins in the journal:", nfail)
+        assert int(nfail) >= 100, nfail
+        assert "Authentication ban" not in mail.succeed("journalctl -u stalwart.service -o cat --no-pager")
+
+    with subtest("gmail-import: dry run, import, second run, undo"):
+        assert mail.succeed("mailtest fakegmail").strip() == "ok"
+        gi = ("--account owner --gmail gmailfake --imap-host mail.oriom.dev "
+              "--cafile ${fixture}/tls-cert.pem --all-mailbox 'All Mail' --spam-mailbox Spam")
+        pw = "printf 'gmail-password\\nowner-password\\n' |"
+        before = json.loads(mail.succeed("mailtest list"))
+        dry = json.loads(mail.succeed(f"{pw} oriom-gmail-import {gi} --dry-run"))
+        print(json.dumps(dry, indent=1))
+        assert dry["scanned"] == 9 and dry["copy"] == 1 and dry["direct"] == 1, dry
+        assert dry["cloudflare"] == 7 and dry["duplicate"] == 1 and dry["would_import"] == 6, dry
+        assert dry["guessed"] == 1 and dry["imported"] == 0, dry
+        assert dry["by_mailbox"] == {"Categories/bank": 1, "Categories/shop": 1, "Junk": 1,
+                                     "Unregistered": 1, "Unregistered/promo": 1, "Unregistered/travel": 1}, dry
+        assert json.loads(mail.succeed("mailtest list")) == before, "dry run changed the mailbox"
+        # Gmail is only read: the fake Gmail's messages keep their flags.
+        out = json.loads(mail.succeed(f"{pw} oriom-gmail-import {gi}"))
+        print(json.dumps(out, indent=1))
+        assert out["imported"] == 6, out
+        got = json.loads(mail.succeed("mailtest list"))
+        mark = "$oriom_gmail_import"
+        r = got["gi-reg"]
+        assert r["mailboxes"] == ["Categories/shop"] and r["receivedAt"] == "2024-10-01T17:00:00Z", r
+        assert {mark, "$cat_shop", "$seen"} <= set(r["keywords"]), r
+        r = got["gi-unreg"]
+        assert r["mailboxes"] == ["Unregistered/promo"] and {mark, "$cat_promo", "$flagged"} <= set(r["keywords"]), r
+        assert got["gi-for"]["mailboxes"] == ["Categories/bank"], got["gi-for"]
+        r = got["gi-guess"]
+        assert r["mailboxes"] == ["Unregistered/travel"] and "$oriom_guess" in r["keywords"], r
+        assert got["gi-two"]["mailboxes"] == ["Unregistered"], got["gi-two"]
+        assert got["gi-spam"]["mailboxes"] == ["Junk Mail"], got["gi-spam"]
+        for subject in ("gi-direct", "gi-copy", "gi-dup", "gi-new"):
+            assert subject not in got, subject
+        again = json.loads(mail.succeed(f"{pw} oriom-gmail-import {gi}"))
+        assert again["imported"] == 0 and again["duplicate"] == 7, again
+        u = json.loads(mail.succeed("printf 'owner-password\\n' | oriom-gmail-import --account owner --undo"))
+        assert u == {"undo": True, "marked": 6, "deleted": 0}, u
+        u = json.loads(mail.succeed("printf 'owner-password\\n' | oriom-gmail-import --account owner --undo --yes"))
+        assert u["deleted"] == 6, u
+        left = json.loads(mail.succeed("mailtest list"))
+        assert not [k for k in left if k.startswith("gi-")], left
+        out = mail.fail("printf 'wrong\\nowner-password\\n' | oriom-gmail-import " + gi + " --dry-run 2>&1")
+        assert "Gmail login failed" in out, out
 
     with subtest("export for restic"):
         mail.succeed("systemctl start stalwart-export.service")

@@ -271,16 +271,16 @@
         ]
       },
       "locked": {
-        "lastModified": 1796959338,
-        "narHash": "sha256-h/AfnL61Q5JCLZyja3i9FZxHC8FYubRJ+XrQJ5ORBfE=",
+        "lastModified": 1796966904,
+        "narHash": "sha256-nfjp8tIO2hJ2NtVcj6B2DL9tRKsDQUutiiplVrvy6Jc=",
         "ref": "refs/heads/main",
-        "rev": "2a9cb54682e0bc8b6012b17dbf0d873561cde2d6",
-        "revCount": 100,
+        "rev": "f7d7e0bfe978f74356f95528601fd70a4b927245",
+        "revCount": 101,
         "type": "git",
         "url": "ssh://git@gitlab.com/oriom/webmail"
       },
       "original": {
-        "rev": "2a9cb54682e0bc8b6012b17dbf0d873561cde2d6",
+        "rev": "f7d7e0bfe978f74356f95528601fd70a4b927245",
         "type": "git",
         "url": "ssh://git@gitlab.com/oriom/webmail"
       }

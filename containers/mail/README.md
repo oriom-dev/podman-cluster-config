@@ -11,7 +11,8 @@ this server receives `oriom.dev` directly, with a catch-all. The earlier stage 1
 | | |
 |---|---|
 | Host | `kagoya-vps`, systemd unit `stalwart` (no container) |
-| Public ports | 25/tcp SMTP: any `oriom.dev` address from anyone (catch-all through the `@oriom.dev` alias, delivered locally); other domains are refused at RCPT TO (no relay). 465/tcp submission with implicit TLS (authentication required; MAIL FROM and the From header must be one address of the account, and the same. With the catch-all alias every `oriom.dev` address is the account's, so it can send as any of them; other domains are refused). IPv4 and IPv6 (dual-stack sockets). Nothing else is opened |
+| Public ports | 25/tcp SMTP: any `oriom.dev` address from anyone (catch-all through the `@oriom.dev` alias, delivered locally); other domains are refused at RCPT TO (no relay). 465/tcp submission with implicit TLS (authentication required; MAIL FROM and the From header must be one address of the account, and the same. With the catch-all alias every `oriom.dev` address is the account's, so it can send as any of them; other domains are refused). 993/tcp IMAP with implicit TLS 1.3 only (`imap.enable`; no 143, no STARTTLS). IPv4 and IPv6 (dual-stack sockets). Nothing else is opened. Per client address (IPv4, IPv6 /64) the firewall allows 20 concurrent connections and 60 new ones a minute (burst 120) on these ports (`connectionLimits`) |
+| Logins | no ban for failed logins (`server.auto-ban.auth.rate = false`). Accounts have TOTP, so the password alone does not work for IMAP/SMTP: mail clients use app passwords. Failed logins are logged ("Authentication failed", client address and login). See "Mail clients" |
 | HTTP | `127.0.0.1:8180` only (JMAP, management API, webadmin). Caddy publishes `https://mail.oriom.dev` with `/.well-known/jmap` and `/jmap/*` only, plus the webmail with `webmail.enable` (below); every other path is 404. Webadmin and management: `ssh -L 8180:127.0.0.1:8180 operator@<vps>`, or on the tailnet (`adminTailnet`, below) |
 | TLS | one certificate for `mail.oriom.dev` from `security.acme` (HTTP-01, challenge served by Caddy); Stalwart reads it through systemd credentials and is restarted on renewal |
 | Data | `/var/lib/stalwart` (RocksDB, `stateVersion` 26.05) |
@@ -335,7 +336,9 @@ cached for a year, everything else `no-cache`; `/jmap/download/*` gets
 `Content-Security-Policy: sandbox; default-src 'none'` (Stalwart's own
 `Content-Disposition: attachment` stays); the 404 page gets the same CSP header as
 the site. Sign-in goes through Stalwart's normal password check (client address from
-Caddy's `X-Forwarded-For`), so repeated failures are banned as for other logins.
+Caddy's `X-Forwarded-For`); failures are logged, not banned (see "Mail clients"). The
+security panel reads only the `Authentication-Results` header Stalwart wrote
+(`authServId` in `config.json` = `mail.oriom.dev`) and shows its MAIL FROM SPF check.
 
 Tokens. Access tokens live 1h, refresh tokens 1 day (`oauth.expiry`, Stalwart's
 default is 30 days); a refresh token renews while the webmail tab is open and dies
@@ -355,6 +358,99 @@ are not, and stay valid for at most another hour.
 
 Roll back: set `webmail.enable = false` (the site goes back to JMAP only).
 
+## Mail clients (IMAP, Thunderbird)
+
+IMAP is on 993 only, with implicit TLS 1.3 (`imap.enable`). There is no 143 and no
+STARTTLS.
+
+Thunderbird (and other clients), per device:
+
+| | |
+|---|---|
+| Incoming | IMAP, `mail.oriom.dev`, port 993, SSL/TLS, normal password |
+| Outgoing | SMTP, `mail.oriom.dev`, port 465, SSL/TLS, normal password |
+| User name | the account's login name (not the address) |
+| Password | an **app password** made for this device (webadmin on the tailnet → the account's self-service → App passwords). Delete it there when the device is lost |
+
+Logins:
+
+- TOTP on the account (self-service → Two-factor authentication) is what keeps the
+  account password off IMAP and SMTP: with TOTP set, the password works there only as
+  `password$123456`, which no client can store, while app passwords need no code.
+  The webmail signs in with password and code.
+- No ban for failed logins (owner's decision, 2026-12-11). Stalwart's ban counted per
+  IP and per login name: an attacker who changes IP keeps going, and the owner could
+  be locked out. Guessing a long random app password is hopeless, and the account
+  password alone is useless without the TOTP code.
+- Bans that stay (Stalwart's defaults): `scan` (HTTP requests for scanner paths such
+  as `*.php`), `abuse` (35 refused RCPT TO a day) and `loiter` (150 SMTP sessions a
+  day that end without mail). Mail clients do not trigger them. A banned address is
+  listed under `server.blocked-ip` in the webadmin (Settings) and can be removed there.
+- Floods: the firewall limits per address (`connectionLimits`: 20 concurrent, 60 new a
+  minute, burst 120; over the limit new connections are reset or dropped) and
+  `max-connections` per listener (25: 512, 465: 128, 993: 256).
+- Failed logins: `journalctl -u stalwart -o cat --grep 'Authentication failed'`
+  (with `-o verbose`: `REMOTEIP` and `ACCOUNTNAME`). Many failures for the owner's
+  login from many addresses mean the password should be changed.
+
+Check from outside:
+
+```sh
+openssl s_client -connect mail.oriom.dev:993 -tls1_3 </dev/null 2>&1 | grep -E 'Protocol|OK'  # TLSv1.3, * OK
+openssl s_client -connect mail.oriom.dev:993 -tls1_2 </dev/null 2>&1 | grep -i alert          # refused
+nc -z -w 3 mail.oriom.dev 143 || echo closed
+```
+
+Roll back: `imap.enable = false` (993 closes, the firewall rule goes away).
+
+## Import from Gmail (owner, once)
+
+Before the MX moved here, Cloudflare Email Routing forwarded oriom.dev mail to Gmail.
+`oriom-gmail-import` (`lib/mail/gmail-import.py`, installed with `gmailImport.enable`)
+copies those messages, and only those, into the Stalwart account, filed as Stalwart
+files received mail: Gmail's Spam to Junk, a registered category to
+`Categories/<cat>`, an unregistered one to `Unregistered/<cat>`, no category to
+`Unregistered`. Each message keeps its Gmail date and read/starred state and gets the
+keyword `$oriom_gmail_import` (and `$cat_<cat>`; `$oriom_guess` when the address came
+from To/Cc). Registered categories do not also go to Inbox (`--inbox` changes that).
+
+Selected: All Mail and Spam, every date before `--until` (default 2026-12-12), whose
+first hop is Cloudflare. Skipped: the Gmail copies Stalwart sent (`X-Oriom-*` headers,
+a hop through mail.oriom.dev), mail sent to the Gmail address itself, and messages
+whose Message-ID is already in the account. The original address comes from
+Cloudflare's `X-Forwarded-For`, else the Cloudflare hop's `for <...>`, else To/Cc.
+Gmail is only read (nothing is marked read, moved or deleted). The output has counts
+only.
+
+1. Gmail: Google account → Security → 2-Step Verification → App passwords → create one
+   ("oriom import"). IMAP is always on in Gmail.
+2. On the VPS, as the operator. The script asks for the Gmail app password, then the
+   Stalwart account's app password (create one in the self-service for this; TOTP
+   blocks the plain password). Both are typed at the prompt, without echo: they are
+   not in arguments, the environment, files or the shell history.
+
+   ```sh
+   ssh operator@<vps>
+   oriom-gmail-import --account <login> --gmail <address>@gmail.com --dry-run
+   ```
+
+   The dry run prints counts: `scanned`, `cloudflare` (selected), `copy` and `direct`
+   (skipped), `duplicate` (already here), `would_import`, `guessed`, and
+   `by_mailbox`. If `cloudflare` is 0, the first hop's name differs: try
+   `--relay 'cloudflare|<name>'`.
+3. The import: the same command without `--dry-run`. It can be run again; messages
+   already imported are skipped by Message-ID. Gmail allows about 2.5 GB of IMAP
+   downloads a day; a stopped run continues where it stopped when run again.
+4. Afterwards: delete the Stalwart app password, and revoke the Gmail app password
+   (Google account → App passwords).
+
+Undo (deletes every message with `$oriom_gmail_import`, nothing else):
+
+```sh
+oriom-gmail-import --account <login> --undo          # count only
+oriom-gmail-import --account <login> --undo --yes    # delete
+```
+
 ## Options
 
 | Option | Default | |
@@ -369,6 +465,9 @@ Roll back: set `webmail.enable = false` (the site goes back to JMAP only).
 | `fallbackAdmin` | `true` | the `admin` fallback account |
 | `adminTailnet.enable` | `false` | webadmin and management API at `https://mail-admin.<tailnet>.ts.net` (above); needs `mail-admin-ts-env` |
 | `webmail.enable` | `false` | the webmail at `https://mail.oriom.dev/` (below); `webmail.package` from the `webmail` flake input |
+| `imap.enable` | `false` | IMAP on 993, implicit TLS 1.3 only, public (on for `kagoya-vps`) |
+| `connectionLimits.enable` | `true` | firewall limits per client address on 25, 465 (and 993): `perAddress` 20 concurrent, `newPerMinute` 60, `burst` 120 |
+| `gmailImport.enable` | `false` | installs `oriom-gmail-import` (above) |
 
 ## Still to do after the deploy
 
