@@ -30,6 +30,11 @@ in
   services.cluster-hello.enable = true;
   services.jpost-api.enable = true;
   services.mc-whitelist-auth.enable = true;
+  # Sign-in sites served by Caddy. mc.oriom.dev was already public; add "tompedia"
+  # (mc.tompedia.jp) only after the owner's OK. List secrets as the owner adds them
+  # (containers/mc-whitelist-auth/README.md).
+  services.mc-whitelist-auth.publicTenants = [ "oriom" ];
+  services.mc-whitelist-auth.secrets = [ ];
   services.mosimo-pds.enable = true;
   services.happyview.enable = true; # with its BSAF sidecar
   services.mosimo-web.enable = true;
