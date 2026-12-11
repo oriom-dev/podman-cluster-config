@@ -77,6 +77,7 @@
               gnugrep
               nix
               openssh
+              python3 # bin/mail-setup.sh
               sops
               util-linux
             ];

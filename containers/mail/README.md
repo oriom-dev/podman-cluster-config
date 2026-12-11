@@ -122,18 +122,26 @@ Over `ssh -L 8180:127.0.0.1:8180 operator@<vps>`, webadmin at
 3. Catch-all: add the address `@oriom.dev` to that account (an alias with an empty
    local part). Every `oriom.dev` address without an account of its own then lands in
    this account.
-4. Sieve: as that account, make this the active script (JMAP `SieveScript/set` with
-   `onSuccessActivateScript`; `mailtest activate-sieve` in `tests/mail.nix` shows the
-   calls):
+4. Sieve and categories, from the repository (WSL), as that account:
+
+   ```sh
+   ./bin/mail-setup.sh <login> shop bank ...   # categories: lower-case letters and digits
+   ```
+
+   It opens an SSH tunnel (`--ssh operator@mail.oriom.dev` is the default), asks the
+   account's password on the terminal (not stored, not on the command line), makes
+   this the active Sieve script (named `oriom`; another active script becomes
+   inactive) and creates `Categories/<category>` for each name given. Run it again
+   with new names to add categories; existing ones are left alone.
 
    ```sieve
    require ["include"];
    include :global "oriom-categories";
    ```
 
-5. Categories: create a mailbox `Categories/<category>` for each registered category
-   (for example `Categories/shop`). Until then the mail stays in `未登録` with the
-   keyword `$cat_<category>`, so it can be moved later.
+5. Until a category has its mailbox, its mail stays in `未登録` with the keyword
+   `$cat_<category>`, so it can be moved later. Until the Sieve script is active,
+   Stalwart files mail by itself: spam to Junk, the rest to Inbox.
 6. Gmail "Send mail as" `<name>@oriom.dev`: SMTP `mail.oriom.dev`, port 465, SSL, the
    account's login and an **app password** created for Gmail (account settings, App
    Passwords), not the account's own password. Revoke it there if Gmail's access is

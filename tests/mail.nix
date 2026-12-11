@@ -307,8 +307,18 @@ pkgs.testers.runNixOSTest {
 
     with subtest("accounts, catch-all and the category script"):
         mail.succeed("mailtest setup")
-        mail.succeed("mailtest activate-sieve")
-        mail.succeed("mailtest mkdir Categories/shop")
+        # bin/mail-setup.sh's JMAP part (the SSH tunnel is not tested here). The
+        # password comes on stdin, as it does when stdin is not a terminal.
+        out = mail.succeed("printf 'owner-password\n' | ${pkgs.python3.interpreter} ${../lib/mail/jmap-setup.py} owner shop bank")
+        print(out)
+        assert "script 'oriom' created and active" in out and "Categories/shop created" in out, out
+        out = mail.succeed("printf 'owner-password\n' | ${pkgs.python3.interpreter} ${../lib/mail/jmap-setup.py} owner shop")
+        print(out)
+        assert "script 'oriom' updated and active" in out and "Categories/shop exists" in out, out
+        out = mail.fail("printf 'wrong\n' | ${pkgs.python3.interpreter} ${../lib/mail/jmap-setup.py} owner shop 2>&1")
+        assert "login failed" in out, out
+        out = mail.fail("printf 'owner-password\n' | ${pkgs.python3.interpreter} ${../lib/mail/jmap-setup.py} owner Shop.x 2>&1")
+        assert "lower-case" in out, out
 
     with subtest("Caddy publishes JMAP only"):
         print(mail.wait_until_succeeds("${caddyCurl} -o /dev/null -w '%{http_code} %{redirect_url}' https://mail.oriom.dev/.well-known/jmap", timeout=60))
