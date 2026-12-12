@@ -67,7 +67,20 @@
           sops-nix.nixosModules.sops
           ./hosts/home_desktop
         ];
+        # The generic node (nodes/_base): what `.#node-image-hyperv` boots before
+        # a node is registered. Nothing node-specific; name and address from KVP.
+        node-base = mkHost [
+          ./nodes/_base
+        ];
+        # The new home-desktop (nodes/README.md), deployed over the tailnet after
+        # its registration PR.
+        home-desktop-next = mkHost [
+          sops-nix.nixosModules.sops
+          ./nodes/home-desktop-next
+        ];
       };
+
+      nodeBundles = import ./lib/node-bundle.nix { inherit (nixpkgs) lib; };
 
       perSystem = flake-utils.lib.eachDefaultSystem (system:
         let
@@ -100,7 +113,9 @@
               openssh
               podman
               python3
+              socat # bin/win-agent-bridge.sh
               sops
+              tailscale # bin/admin-tailnet.sh
             ];
 
             shellHook = ''
@@ -113,8 +128,13 @@
       inherit nixosConfigurations;
 
       packages = nixpkgs.lib.recursiveUpdate perSystem.packages {
-        ${hostSystem}.home-desktop-image =
-          nixosConfigurations.home-desktop.config.system.build.hypervImage;
+        ${hostSystem} = {
+          home-desktop-image =
+            nixosConfigurations.home-desktop.config.system.build.hypervImage;
+          # Generic node image for desktop-1 (nodes/hyperv/provision.ps1).
+          node-image-hyperv =
+            nixosConfigurations.node-base.config.system.build.hypervImage;
+        };
       };
 
       # VM tests run by hand only. `nix flake check` does not evaluate
@@ -153,6 +173,15 @@
         # containers/mail (Stalwart) at stage 1.5 behind Caddy: SMTP acceptance,
         # the category Sieve scripts, submission, export (1 QEMU VM; needs KVM;
         # a few minutes).
+        # The generic node: first-boot keys and bundle, KVP parameters, joining the
+        # tailnet as tag:pending, tag:admin SSH with a post-quantum key, the btrfs
+        # data disk with snapshots, sops-nix with the node's PQ age key (3 QEMU VMs;
+        # needs KVM; about 10 minutes).
+        node-identity = import ./tests/node-identity.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+          inherit inputs;
+        };
         mail = import ./tests/mail.nix {
           pkgs = nixpkgs.legacyPackages.${hostSystem};
           inherit (nixpkgs) lib;
@@ -165,6 +194,10 @@
         ${hostSystem} = nixpkgs.lib.mapAttrs
           (_: host: host.config.system.build.toplevel)
           nixosConfigurations // {
+            # nodes/<name>/bundle.json: fingerprints match the committed keys.
+            node-bundles = nixpkgs.legacyPackages.${hostSystem}.writeText "node-bundles"
+              (builtins.toJSON (nixpkgs.lib.mapAttrs (_: b: b.fingerprint)
+                (nodeBundles.load ./nodes)));
             # Roadmap M3 PoC in disposable QEMU VMs (needs KVM; several minutes).
             m3-k3s-poc = import ./tests/m3-k3s-poc.nix {
               pkgs = nixpkgs.legacyPackages.${hostSystem};

@@ -1,0 +1,2 @@
+# SSH host keys of the nodes in nodes/ (from their registration bundles,
+# bin/node-bundle.sh). Used by nodes/ssh_config (UserKnownHostsFile).

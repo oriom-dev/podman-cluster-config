@@ -1,0 +1,117 @@
+# First-boot identity (node-autojoin design §1.3). The node makes its own keys; no
+# private key ever leaves it, and none is backed up: a broken node is rebuilt.
+#
+#   /etc/ssh/ssh_host_ed25519_key   0600  sshd host key (known_hosts)
+#   /var/lib/sops-nix/key.txt       0400  post-quantum age identity, secrets holders only
+#   /var/lib/node-identity/bundle.json  0644  public registration bundle
+#
+# The bundle holds only public values: name, SSH host public key, age recipient,
+# a hardware summary and a fingerprint. The fingerprint is the first 96 bits of
+# SHA-256 over the canonical text below (lib/node-bundle.nix computes the same from
+# a committed bundle), and is shown on the console (/run/issue.d) so the owner can
+# compare the console with the registration PR. Hardware is not in the fingerprint:
+# dynamic memory changes it from boot to boot.
+{ config, lib, pkgs, ... }:
+let
+  cfg = config.oriom.node;
+  dir = "/var/lib/node-identity";
+  ageKey = "/var/lib/sops-nix/key.txt";
+in
+{
+  options.oriom.node.secretsHolder = lib.mkOption {
+    type = lib.types.nullOr lib.types.bool;
+    default = null;
+    description = ''
+      Whether the node has an age identity (sops recipient). Only the orchestrator
+      and hosts that keep secrets outside k3s have one (design §0). Null on the
+      generic image: the KVP item `oriom-secrets-holder` (1 or 0) decides.
+    '';
+  };
+
+  config = {
+    services.openssh.hostKeys = [{ type = "ed25519"; path = "/etc/ssh/ssh_host_ed25519_key"; }];
+    # The key is made below, after the node knows its name; not by sshd-keygen.
+    services.openssh.generateHostKeys = false;
+
+    systemd.services.node-identity = {
+      description = "Node keys and registration bundle";
+      wantedBy = [ "multi-user.target" ];
+      before = [ "sshd.service" "node-join.service" "getty@tty1.service" ];
+      requiredBy = [ "sshd.service" ];
+      after = [ "hv-kvp.service" "local-fs.target" ];
+      path = with pkgs; [ coreutils gnused openssh age jq util-linux gawk config.oriom.node.kvp.package ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        TimeoutStartSec = "infinity";
+      };
+      script = ''
+        set -euo pipefail
+        umask 077
+        install -d -m 0755 ${dir} /run/issue.d
+
+        name=${if cfg.name != null then lib.escapeShellArg cfg.name else ""}
+        if [ -z "$name" ]; then
+          if [ -s ${dir}/name ]; then
+            name=$(cat ${dir}/name)
+          else
+            until name=$(kvp-get oriom-node-name); do
+              echo "waiting for the KVP item oriom-node-name (provision.ps1)"
+              sleep 5
+            done
+          fi
+        fi
+        [[ $name =~ ^[a-z0-9-]{1,63}$ ]] || { echo "invalid node name: $name" >&2; exit 1; }
+        # The first name sticks: the fingerprint must not change under the owner.
+        [ -s ${dir}/name ] || printf '%s\n' "$name" > ${dir}/name
+        name=$(cat ${dir}/name)
+
+        holder=${if cfg.secretsHolder == null then "" else if cfg.secretsHolder then "1" else "0"}
+        [ -n "$holder" ] || holder=$(kvp-get oriom-secrets-holder || echo 0)
+
+        if [ ! -s /etc/ssh/ssh_host_ed25519_key ]; then
+          install -d -m 0755 /etc/ssh
+          ssh-keygen -q -t ed25519 -N "" -C "$name" -f /etc/ssh/ssh_host_ed25519_key
+        fi
+        chmod 0600 /etc/ssh/ssh_host_ed25519_key
+        chmod 0644 /etc/ssh/ssh_host_ed25519_key.pub
+        ssh_pub=$(cut -d ' ' -f 1,2 /etc/ssh/ssh_host_ed25519_key.pub)
+
+        age_recipient=""
+        if [ "$holder" = 1 ]; then
+          if [ ! -s ${ageKey} ]; then
+            install -d -m 0751 "$(dirname ${ageKey})"
+            age-keygen -pq -o ${ageKey}.tmp 2>/dev/null
+            mv ${ageKey}.tmp ${ageKey}
+          fi
+          chmod 0400 ${ageKey}
+          age_recipient=$(age-keygen -y ${ageKey})
+        fi
+
+        canonical=$(printf 'oriom-node-bundle-v1\nname=%s\nssh=%s\nage=%s\n' "$name" "$ssh_pub" "$age_recipient")
+        fingerprint=$(printf '%s\n' "$canonical" | sha256sum | cut -c 1-24 | sed 's/..../&-/g; s/-$//')
+        host_fp=$(ssh-keygen -l -f /etc/ssh/ssh_host_ed25519_key.pub | cut -d ' ' -f 2)
+
+        disks=$(lsblk -dn -b -o NAME,SIZE,TYPE | awk '$3 == "disk" { printf "%s%s=%d GiB", sep, $1, $2 / 2^30; sep = ", " }')
+        jq -n \
+          --arg name "$name" --arg ssh "$ssh_pub" --arg age "$age_recipient" \
+          --arg fingerprint "$fingerprint" --arg hostfp "$host_fp" \
+          --arg cpu "$(nproc)" --arg mem "$(awk '/MemTotal/ { print int($2 / 1024) }' /proc/meminfo)" \
+          --arg disks "$disks" --arg generated "$(date -u +%FT%TZ)" \
+          '{ version: 1, name: $name, ssh_host_key: $ssh, age_recipient: $age,
+             fingerprint: $fingerprint, ssh_host_key_sha256: $hostfp,
+             hardware: { cpus: ($cpu | tonumber), memory_mib: ($mem | tonumber), disks: $disks },
+             generated: $generated }' > ${dir}/bundle.json.tmp
+        chmod 0644 ${dir}/bundle.json.tmp
+        mv ${dir}/bundle.json.tmp ${dir}/bundle.json
+
+        {
+          printf '\n  node %s   registration fingerprint  %s\n' "$name" "$fingerprint"
+          printf '  ssh host key %s\n\n' "$host_fp"
+        } > /run/issue.d/50-node-identity.issue
+        chmod 0644 /run/issue.d/50-node-identity.issue
+        echo "node $name fingerprint $fingerprint ssh $host_fp age ''${age_recipient:+yes}"
+      '';
+    };
+  };
+}
