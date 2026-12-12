@@ -6,9 +6,11 @@
 # One VM without Internet; throwaway secrets in a sops file (as tests/mail.nix). Checks:
 # - first start: recovery mode on 127.0.0.1:8180 applies the plan, then the normal
 #   start has only this module's listeners (no 8080, 443, 4190 or POP3);
-# - stalwart-provision applies the plan again on every start and changes nothing;
-# - the recovery administrator (mail-recovery-admin) manages Stalwart with
-#   stalwart-cli; the old mail-admin-secret (a crypt hash) is not used;
+# - every start applies the plan first in recovery mode (127.0.0.1:18181, one-time
+#   administrator) and changes nothing;
+# - the recovery administrator manages Stalwart with stalwart-cli, signing in with
+#   the password whose argon2id hash is mail-recovery-admin (no plain password on the
+#   host); the old mail-admin-secret is not used;
 # - an account, then jmap-setup.py: the account's script includes the global
 #   oriom-categories script (Sieve `include :global` in 1.x);
 # - port 25: catch-all for oriom.dev, the ingest script's headers and the category
@@ -25,14 +27,14 @@ let
   ownerPassword = "Owner-Passw0rd-2026!";
 
   fixture = pkgs.runCommand "mail1-test-fixture"
-    { nativeBuildInputs = [ pkgs.age pkgs.sops pkgs.openssl ]; } ''
+    { nativeBuildInputs = [ pkgs.age pkgs.sops pkgs.openssl pkgs.libargon2 ]; } ''
     mkdir -p $out
     age-keygen -o $out/key.txt 2> /dev/null
     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa.pem 2> /dev/null
     openssl genpkey -algorithm ed25519 -out ed.pem
     {
       echo "mail-admin-secret: '$(openssl passwd -6 test-admin-password)'"
-      echo 'mail-recovery-admin: test-recovery-password'
+      echo "mail-recovery-admin: '$(printf %s test-recovery-password | argon2 "$(head -c 16 /dev/urandom | base64)" -id -t 3 -m 16 -p 1 -e)'"
       echo 'mail-dkim-rsa: |'; sed 's/^/  /' rsa.pem
       echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
       echo 'mail-copy-to: |'; echo '  ${copyTo}'
@@ -233,7 +235,6 @@ pkgs.testers.runNixOSTest {
 
     start_all()
     mail.wait_for_unit("stalwart.service", timeout=600)
-    mail.wait_for_unit("stalwart-provision.service", timeout=300)
     mail.wait_for_unit("caddy.service")
     for port in [25, 465, 993, 8180, 443]:
         mail.wait_for_open_port(port)
@@ -248,12 +249,18 @@ pkgs.testers.runNixOSTest {
         assert "127.0.0.1:8180" in ss, ss
         for port in ("25", "465", "993"):
             assert f"*:{port} " in ss or f"[::]:{port} " in ss, (port, ss)
-        for port in ("8080", "443", "4190", "995", "110", "143"):
+        for port in ("8080", "443", "4190", "995", "110", "143", "18181"):
             assert f":{port} " not in ss, (port, ss)
         props = mail.succeed("systemctl show stalwart -p MemoryMax -p User -p Type")
         assert "MemoryMax=536870912" in props and "User=stalwart" in props and "Type=notify" in props, props
 
-    with subtest("recovery administrator: plain secret works, the old hash does not"):
+    with subtest("recovery administrator: the password against the hash in mail-recovery-admin"):
+        mail.succeed("grep -q '^[$]argon2id[$]' /run/secrets/mail-recovery-admin")
+        mail.fail("grep -rq test-recovery-password /run/secrets /run/credentials /var/lib/stalwart-v1 /etc/systemd")
+        code = mail.succeed("curl -s -o /dev/null -w '%{http_code}' -u admin:test-recovery-password http://127.0.0.1:8180/jmap/session").strip()
+        assert code == "200", code
+        code = mail.succeed("curl -s -o /dev/null -w '%{http_code}' -u admin:wrong-password http://127.0.0.1:8180/jmap/session").strip()
+        assert code == "401", code
         out = cli("query NetworkListener --json")
         names = sorted(json.loads(l)["name"] for l in out.splitlines() if l.strip())
         assert names == ["http", "imaps", "smtp", "submissions"], names
@@ -369,17 +376,20 @@ pkgs.testers.runNixOSTest {
         mail.succeed("systemctl try-reload-or-restart stalwart.service")
         mail.wait_for_unit("stalwart.service")
         mail.wait_for_open_port(465)
-        mail.wait_until_succeeds("systemctl is-active stalwart-provision.service", timeout=300)
         after = fingerprint()
         assert after == want, (after, want)
 
     with subtest("provisioning again changes nothing"):
-        jlog = mail.succeed("journalctl -u stalwart-provision.service -o cat")
-        print(jlog)
-        mail.succeed("systemctl restart stalwart-provision.service")
-        last = mail.succeed("journalctl -u stalwart-provision.service -o cat -n 5")
+        since = mail.succeed("date +%s").strip()
+        t0 = time.time()
+        mail.succeed("systemctl restart stalwart.service")
+        mail.wait_for_open_port(25)
+        print(f"restart with provisioning: {time.time() - t0:.1f} s")
+        last = mail.succeed(f"journalctl -u stalwart.service -o cat --since @{since}")
+        print(last)
+        assert "applying the configuration in recovery mode" in last and "first start" not in last, last
+        assert "configuration applied" in last, last
         assert "created" not in last or "0 created" in last or "created\": 0" in last, last
-        assert "fail" not in last.lower(), last
 
     with subtest("export"):
         mail.succeed("systemctl start stalwart-export.service")

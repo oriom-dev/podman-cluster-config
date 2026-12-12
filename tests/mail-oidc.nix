@@ -22,12 +22,12 @@ let
   issuer = "https://${auth}/oauth2/openid/oriom-mail";
 
   fixture = pkgs.runCommand "mail-oidc-fixture"
-    { nativeBuildInputs = [ pkgs.age pkgs.sops pkgs.openssl ]; } ''
+    { nativeBuildInputs = [ pkgs.age pkgs.sops pkgs.openssl pkgs.libargon2 ]; } ''
     mkdir -p $out
     age-keygen -o $out/key.txt 2> /dev/null
     openssl genpkey -algorithm ed25519 -out ed.pem
     {
-      echo 'mail-recovery-admin: test-recovery-password'
+      echo "mail-recovery-admin: '$(printf %s test-recovery-password | argon2 "$(head -c 16 /dev/urandom | base64)" -id -t 3 -m 16 -p 1 -e)'"
       echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
     } > plain.yaml
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
@@ -228,7 +228,6 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("kanidm.service")
     machine.wait_for_unit("caddy.service")
     machine.wait_for_unit("stalwart.service", timeout=600)
-    machine.wait_for_unit("stalwart-provision.service", timeout=300)
     machine.wait_until_succeeds("curl -sf https://${auth}/status | grep -q true")
 
     out = machine.succeed("kanidm-recover-account idm_admin 2>&1")
@@ -257,8 +256,9 @@ pkgs.testers.runNixOSTest {
             kanidm(f"system oauth2 prefer-short-username {client}")
         # Stalwart reads the provider's metadata only when it builds the directory (start
         # or reload; 30 s of retries). The client did not exist at start (404), so the
-        # directory is unavailable until the plan is applied again with its reload.
-        machine.succeed("systemctl restart stalwart-provision.service")
+        # directory is unavailable until Stalwart starts again.
+        machine.succeed("systemctl restart stalwart.service")
+        machine.wait_for_open_port(8180)
 
     with subtest("record: a scope with colons in a Kanidm scope map"):
         status, out = kanidm("system oauth2 update-scope-map oriom-mail mail_users openid email profile urn:ietf:params:oauth:scope:mail", ok=False)

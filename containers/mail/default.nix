@@ -35,15 +35,14 @@ let
   # oriom-mail-migrate (migrate.sh; README, "Stalwart 1.x").
   migrateTool = pkgs.writeShellApplication {
     name = "oriom-mail-migrate";
-    runtimeInputs = [ pkgs.stalwart-vandelay cfg.v1.cliPackage pkgs.jq pkgs.curl pkgs.coreutils pkgs.gnused pkgs.gnugrep ];
+    runtimeInputs = [ pkgs.stalwart-vandelay cfg.v1.cliPackage pkgs.jq pkgs.curl pkgs.coreutils pkgs.gnused pkgs.gnugrep config.systemd.package ];
     # Shellcheck: the heredoc's TOML expressions look like shell to it.
     excludeShellChecks = [ "SC2016" ];
+    # @V1_PORT@: v1.nix's provisionPort (1.x in maintenance listens there only).
     text = lib.replaceStrings
-      [ "@WORK@" "@DUMP@" "@SCRATCH_PORT@" "@HTTP_PORT@" "@DOMAIN@" "@RECOVERY_SECRET@" "@S015@" ]
-      [ "/var/lib/oriom-mail-migrate" "/var/lib/stalwart-export/data" "18180"
-        (toString cfg.httpPort) domain
-        (if builtins.elem "mail-recovery-admin" cfg.secrets then sopsPath "mail-recovery-admin" else "/nonexistent/mail-recovery-admin")
-        "${stalwart015}/bin/stalwart" ]
+      [ "@WORK@" "@DUMP@" "@SCRATCH_PORT@" "@V1_PORT@" "@DOMAIN@" "@S015@" ]
+      [ "/var/lib/oriom-mail-migrate" "/var/lib/stalwart-export/data" "18180" "18181"
+        domain "${stalwart015}/bin/stalwart" ]
       (builtins.readFile ./migrate.sh);
   };
   sopsPath = name: config.sops.secrets.${name}.path;
@@ -289,9 +288,9 @@ in
         "mail-dkim-rsa"
         "mail-dkim-ed25519"
         "mail-copy-to"
-        # version = "1": the recovery administrator's password, in plain text (1.x
-        # accepts a crypt hash for its own login, but the provisioning unit signs in
-        # with it).
+        # version = "1": a hash of the recovery administrator's password (argon2id or
+        # sha512-crypt); Stalwart verifies against it. Provisioning and
+        # oriom-mail-migrate use one-time administrators of their own (v1.nix).
         "mail-recovery-admin"
       ]);
       default = [ ];

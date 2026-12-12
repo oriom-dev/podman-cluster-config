@@ -22,13 +22,13 @@ let
   toolTotp = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
   fixture = pkgs.runCommand "mail-migrate-fixture"
-    { nativeBuildInputs = [ pkgs.age pkgs.sops pkgs.openssl ]; } ''
+    { nativeBuildInputs = [ pkgs.age pkgs.sops pkgs.openssl pkgs.libargon2 ]; } ''
     mkdir -p $out
     age-keygen -o $out/key.txt 2> /dev/null
     openssl genpkey -algorithm ed25519 -out ed.pem
     {
       echo "mail-admin-secret: '$(openssl passwd -6 test-admin-password)'"
-      echo 'mail-recovery-admin: test-recovery-password'
+      echo "mail-recovery-admin: '$(printf %s test-recovery-password | argon2 "$(head -c 16 /dev/urandom | base64)" -id -t 3 -m 16 -p 1 -e)'"
       echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
     } > plain.yaml
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
@@ -223,7 +223,6 @@ pkgs.testers.runNixOSTest {
     old.wait_for_unit("stalwart.service")
     old.wait_for_open_port(8190)
     new.wait_for_unit("stalwart.service", timeout=600)
-    new.wait_for_unit("stalwart-provision.service", timeout=300)
 
     with subtest("0.15: an account with categories, mail and flags"):
         admin = "-u admin:test-admin-password -H 'Content-Type: application/json'"
@@ -348,6 +347,11 @@ pkgs.testers.runNixOSTest {
         # Again: nothing doubled.
         out = new.succeed("oriom-mail-migrate export 2>&1")
         assert "tool: 1.x emails 2" in out, out
+        # Maintenance is over: normal listeners again, no one-time credential left.
+        assert "1.x: maintenance" in out and "1.x: back to normal operation" in out, out
+        new.succeed("test ! -e /run/credstore/oriom-mail-maintenance")
+        new.wait_for_open_port(25)
+        new.fail("ss -ltn | grep -q ':18181 '")
         # The copied password and TOTP: the webmail's sign-in asks for the code, then
         # accepts it. Basic logins (IMAP, JMAP) are refused while TOTP is set.
         r = json.loads(new.succeed("${pkgs.python3.interpreter} ${./stalwart1-signin.py} http://127.0.0.1:8180 oriom-webmail "
@@ -357,6 +361,6 @@ pkgs.testers.runNixOSTest {
         new.fail("curl -sf -u 'tool@oriom.dev:${toolPassword}' http://127.0.0.1:8180/jmap/session")
         # The alias from 0.15 receives mail in 1.x.
         send(new, "toolme@oriom.dev", "t-three")
-        new.wait_until_succeeds("oriom-mail-migrate check | grep -q 'tool: 1.x emails 3'", timeout=60)
+        new.wait_until_succeeds("oriom-mail-migrate check | grep -q 'tool: 1.x emails 3'", timeout=300)
   '';
 }

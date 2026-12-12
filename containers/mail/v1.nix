@@ -8,18 +8,22 @@
 #   in /var/lib/stalwart is left alone), not nixpkgs' services.stalwart (0.15 here);
 # - describes the settings as an NDJSON plan for `stalwart-cli apply` (upsert,
 #   reconcile and update operations, so applying it again changes nothing);
-# - first start: Stalwart's defaults would listen on [::]:8080 and 443 (8080 is
-#   headscale on kagoya-vps), so the very first start runs Stalwart in recovery mode on
-#   127.0.0.1:<httpPort>, applies the plan, stops it, and leaves a marker; only then is
-#   it started normally, already with this module's listeners;
-# - every later start, and every change of the plan: stalwart-provision.service
-#   applies the plan again over 127.0.0.1:<httpPort>.
+# - every start (ExecStartPre): Stalwart runs first in recovery mode on
+#   127.0.0.1:<provisionPort> only (no mail ports), with an administrator whose password
+#   is made for that run and never stored; the plan is applied, that Stalwart stops, and
+#   only then is Stalwart started normally, already with this module's listeners
+#   (Stalwart's defaults would listen on [::]:8080, headscale on kagoya-vps, and 443).
+#   A change of the plan restarts stalwart.service;
+# - maintenance (oriom-mail-migrate): with the credential oriom-mail-maintenance in
+#   /run/credstore, the main process also runs in recovery mode on
+#   127.0.0.1:<provisionPort>, with that one-time password.
 #
 # Secrets stay out of the store and the plan: certificate, key and DKIM keys are File
 # secrets that Stalwart reads from its credentials directory; the Gmail copy address is
 # put into the Sieve script by the provisioning script, from its own credential.
-# Administration: the recovery administrator `admin` (password: mail-recovery-admin, plain text),
-# which is also what stalwart-provision signs in with.
+# Administration: the recovery administrator `admin`. mail-recovery-admin holds only a
+# hash of its password (argon2id or sha512-crypt; Stalwart verifies against it), so no
+# password of it is on the host; nothing here signs in with it.
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.oriom-mail;
@@ -34,6 +38,9 @@ let
   dataDir = "/var/lib/stalwart-v1";
   credDir = "/run/credentials/stalwart.service";
   marker = "${dataDir}/.provisioned";
+  # Loopback port of the recovery-mode runs (provisioning, maintenance); not httpPort,
+  # so Caddy never reaches them.
+  provisionPort = 18181;
 
   certFiles =
     if cfg.certificate != null then cfg.certificate
@@ -314,11 +321,13 @@ let
   planFile = pkgs.writeText "stalwart-plan.ndjson"
     (lib.concatMapStringsSep "\n" builtins.toJSON (plan ++ v1.extraPlan) + "\n");
 
-  # Applies the plan to the server on 127.0.0.1:<httpPort>, with the Gmail copy
-  # address filled in. Needs the credentials mail-recovery-admin (and mail-copy-to).
+  # Applies the plan to the recovery-mode Stalwart on 127.0.0.1:<provisionPort>, with
+  # the Gmail copy address filled in (credential mail-copy-to). The one-time password of
+  # its administrator comes in STALWART_PASSWORD.
   applyPlan = pkgs.writeShellScript "stalwart-apply-plan" ''
     set -eu
     creds=''${CREDENTIALS_DIRECTORY:?}
+    : "''${STALWART_PASSWORD:?}"
     plan=$(${pkgs.coreutils}/bin/mktemp)
     trap '${pkgs.coreutils}/bin/rm -f "$plan"' EXIT
     copyto=
@@ -326,46 +335,78 @@ let
     ${pkgs.jq}/bin/jq -c --arg copyto "$copyto" \
       'walk(if type == "string" then gsub("@COPY_TO@"; $copyto) else . end)' \
       ${planFile} > "$plan"
-    export STALWART_URL=http://127.0.0.1:${toString cfg.httpPort}
+    export STALWART_URL=http://127.0.0.1:${toString provisionPort}
     export STALWART_USER=admin
-    STALWART_PASSWORD=$(${pkgs.coreutils}/bin/tr -d '\r\n' < "$creds/mail-recovery-admin")
     export STALWART_PASSWORD
+    # stalwart-cli keeps the server's schema in its cache directory.
+    export HOME=${dataDir} XDG_CACHE_HOME=${dataDir}/.cache XDG_CONFIG_HOME=${dataDir}/.config
     ${cli}/bin/stalwart-cli --no-color apply --quiet --file "$plan"
     ${cli}/bin/stalwart-cli --no-color create Action/ReloadSettings --json '{}' >/dev/null
   '';
 
-  waitLive = ''
-    for _ in $(${pkgs.coreutils}/bin/seq 180); do
-      if ${pkgs.curl}/bin/curl -sf -m 2 -o /dev/null http://127.0.0.1:${toString cfg.httpPort}/healthz/live; then
-        break
-      fi
-      ${pkgs.coreutils}/bin/sleep 1
-    done
+  # Recovery mode: only an HTTP listener on 127.0.0.1:<provisionPort>, no SMTP.
+  recoveryMode = ''
+    export STALWART_RECOVERY_MODE=true STALWART_RECOVERY_MODE_BIND=127.0.0.1 \
+      STALWART_RECOVERY_MODE_PORT=${toString provisionPort}
   '';
 
-  # The recovery administrator and the public URL, for every start of the binary.
-  withEnv = cmd: pkgs.writeShellScript "stalwart-run" ''
+  # Every start (ExecStartPre): recovery mode with a one-time administrator, the plan,
+  # stop. The password lives only in this script's and that Stalwart's environment.
+  provision = pkgs.writeShellScript "stalwart-provision" ''
     set -eu
-    STALWART_RECOVERY_ADMIN="admin:$(${pkgs.coreutils}/bin/tr -d '\r\n' < "$CREDENTIALS_DIRECTORY/mail-recovery-admin")"
+    PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.curl ]}
+    if [ -e ${marker} ]; then
+      echo "applying the configuration in recovery mode"
+    else
+      echo "first start: applying the configuration in recovery mode"
+    fi
+    STALWART_PASSWORD=$(head -c 32 /dev/urandom | base64 | tr -d '/+=')
+    export STALWART_PASSWORD
+    STALWART_RECOVERY_ADMIN="admin:$STALWART_PASSWORD"
     export STALWART_RECOVERY_ADMIN
-    ${cmd}
-  '';
-
-  # First start only: recovery mode on the loopback HTTP port, the plan, stop.
-  bootstrap = withEnv ''
-    [ -e ${marker} ] && exit 0
-    echo "first start: applying the configuration in recovery mode"
-    STALWART_RECOVERY_MODE=true STALWART_RECOVERY_MODE_BIND=127.0.0.1 \
-      STALWART_RECOVERY_MODE_PORT=${toString cfg.httpPort} \
-      ${pkg}/bin/stalwart --config=${configFile} &
+    ${recoveryMode}
+    ${pkg}/bin/stalwart --config=${configFile} &
     pid=$!
-    ${waitLive}
+    for _ in $(seq 180); do
+      curl -sf -m 2 -o /dev/null http://127.0.0.1:${toString provisionPort}/healthz/live && break
+      kill -0 "$pid" 2>/dev/null || { echo "stalwart (recovery mode) exited" >&2; exit 1; }
+      sleep 1
+    done
     status=0
     ${applyPlan} || status=$?
     kill -INT "$pid"
     wait "$pid" || true
     [ "$status" = 0 ] || exit "$status"
-    ${pkgs.coreutils}/bin/touch ${marker}
+    touch ${marker}
+    echo "configuration applied"
+  '';
+
+  # The main process. The recovery administrator from mail-recovery-admin, which must be
+  # a hash (Stalwart compares a value that is not one as plain text). In maintenance
+  # (credential oriom-mail-maintenance, oriom-mail-migrate): recovery mode with that
+  # one-time password instead.
+  run = pkgs.writeShellScript "stalwart-run" ''
+    set -eu
+    PATH=${lib.makeBinPath [ pkgs.coreutils ]}
+    maint=$CREDENTIALS_DIRECTORY/oriom-mail-maintenance
+    if [ -e "$maint" ]; then
+      echo "maintenance: recovery mode on 127.0.0.1:${toString provisionPort} only"
+      STALWART_RECOVERY_ADMIN="admin:$(tr -d '\r\n' < "$maint")"
+      export STALWART_RECOVERY_ADMIN
+      ${recoveryMode}
+    else
+      hash=$(tr -d '\r\n' < "$CREDENTIALS_DIRECTORY/mail-recovery-admin")
+      case "$hash" in
+        '$argon2'*|'$6$'*|'$5$'*|'$2b$'*|'$2y$'*|'$pbkdf2'*|'$scrypt'*) ;;
+        *)
+          echo "mail-recovery-admin is not a password hash (argon2id or sha512-crypt; README, Stalwart 1.x)" >&2
+          exit 1
+          ;;
+      esac
+      STALWART_RECOVERY_ADMIN="admin:$hash"
+      export STALWART_RECOVERY_ADMIN
+    fi
+    exec ${pkg}/bin/stalwart --config=${configFile}
   '';
 
   credentials = {
@@ -379,7 +420,7 @@ in
     assertions = [
       {
         assertion = has "mail-recovery-admin";
-        message = "services.oriom-mail.version = \"1\" needs \"mail-recovery-admin\" in services.oriom-mail.secrets (the recovery administrator's password, plain text).";
+        message = "services.oriom-mail.version = \"1\" needs \"mail-recovery-admin\" in services.oriom-mail.secrets (a hash of the recovery administrator's password: argon2id or sha512-crypt).";
       }
       {
         assertion = cfg.directInbound;
@@ -401,8 +442,9 @@ in
       wantedBy = [ "multi-user.target" ];
       wants = [ "network-online.target" ];
       after = [ "network-online.target" ];
-      # Restarted by sops-nix and ACME (credentials are copied at start).
-      restartTriggers = [ configFile ];
+      # Restarted by sops-nix and ACME (credentials are copied at start), and by a
+      # change of the plan (applied by ExecStartPre).
+      restartTriggers = [ configFile planFile ];
       environment.STALWART_PUBLIC_URL = "https://${hostname}/";
       serviceConfig = {
         Type = "notify";
@@ -412,8 +454,10 @@ in
         StateDirectoryMode = "0700";
         WorkingDirectory = dataDir;
         LoadCredential = loadCredential;
-        ExecStartPre = bootstrap;
-        ExecStart = withEnv "exec ${pkg}/bin/stalwart --config=${configFile}";
+        # Only while oriom-mail-migrate has put it in /run/credstore (root only).
+        ImportCredential = [ "oriom-mail-maintenance" ];
+        ExecStartPre = provision;
+        ExecStart = run;
         TimeoutStartSec = 300;
         KillSignal = "SIGINT";
         Restart = "on-failure";
@@ -444,35 +488,6 @@ in
         SystemCallArchitectures = "native";
         SystemCallFilter = [ "@system-service" "~@privileged" ];
         UMask = "0077";
-      };
-    };
-
-    # Every later start and every change of the plan: apply it again (idempotent).
-    systemd.services.stalwart-provision = {
-      description = "Stalwart: apply the configuration plan";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "stalwart.service" ];
-      bindsTo = [ "stalwart.service" ];
-      partOf = [ "stalwart.service" ];
-      restartTriggers = [ planFile ];
-      serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        LoadCredential = map (n: "${n}:${credentials.${n}}")
-          ([ "mail-recovery-admin" ] ++ lib.optional (has "mail-copy-to") "mail-copy-to");
-        DynamicUser = true;
-        # stalwart-cli keeps the server's schema in its cache directory.
-        CacheDirectory = "stalwart-provision";
-        Environment = [
-          "HOME=/var/cache/stalwart-provision"
-          "XDG_CACHE_HOME=/var/cache/stalwart-provision"
-          "XDG_CONFIG_HOME=/var/cache/stalwart-provision"
-        ];
-        ExecStart = pkgs.writeShellScript "stalwart-provision" ''
-          set -eu
-          ${waitLive}
-          exec ${applyPlan}
-        '';
       };
     };
 

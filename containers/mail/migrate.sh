@@ -3,7 +3,7 @@
 #
 #   oriom-mail-migrate archive [DUMP]   0.15 -> archives (stage 3, and again at the switch)
 #   oriom-mail-migrate inspect          what the archives hold (counts)
-#   oriom-mail-migrate accounts [DUMP]  create the 1.x accounts (1.x running; at the switch)
+#   oriom-mail-migrate accounts [DUMP]  create the 1.x accounts (1.x installed; at the switch)
 #   oriom-mail-migrate export           archives -> 1.x (--update-keywords)
 #   oriom-mail-migrate check            message and mailbox counts, archive and 1.x
 #
@@ -18,21 +18,29 @@
 # keep working; nobody sees them. Addresses of the account and of its sending
 # identities become aliases (0.15's catch-all covered them; 1.x refuses an identity
 # whose address is not the account's).
+#
+# `accounts`, `export` and `check` put 1.x in maintenance while they run: stalwart.service
+# restarts in recovery mode on 127.0.0.1:@V1_PORT@ only (no SMTP, IMAP or Caddy), with an
+# administrator whose password is made for the run (credential oriom-mail-maintenance in
+# /run/credstore, root only), and restarts normally at the end. The recovery
+# administrator's own password is not needed (mail-recovery-admin holds only its hash).
 set -euo pipefail
 umask 077
 
 WORK=@WORK@
 DUMP_DEFAULT=@DUMP@
 PORT=@SCRATCH_PORT@
-V1_URL=http://127.0.0.1:@HTTP_PORT@
+V1_URL=http://127.0.0.1:@V1_PORT@
 DOMAIN=@DOMAIN@
-RECOVERY_SECRET=@RECOVERY_SECRET@
+MAINT=/run/credstore/oriom-mail-maintenance
 
 SCRATCH=$WORK/scratch
 ARCHIVE=$WORK/archive
 ACCOUNTS=$WORK/accounts.json
 PID=""
 LPASS=""
+V1_PASS=""
+KEEP_SCRATCH=0
 
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 mkdir -p "$WORK" "$ARCHIVE"
@@ -43,14 +51,46 @@ cleanup() {
     kill -INT "$PID" 2>/dev/null || true
     wait "$PID" 2>/dev/null || true
   fi
-  rm -rf "$SCRATCH"
+  [ "$KEEP_SCRATCH" = 1 ] || rm -rf "$SCRATCH"
+  if [ -n "$V1_PASS" ]; then
+    rm -f "$MAINT"
+    echo "1.x: back to normal operation"
+    systemctl restart stalwart.service || echo "1.x did not start again: systemctl status stalwart" >&2
+  fi
+}
+trap cleanup EXIT
+
+# 1.x in maintenance (see the top): recovery mode on $V1_URL only, one-time password.
+v1_maintenance() {
+  [ -z "$V1_PASS" ] || return 0
+  systemctl cat stalwart.service > /dev/null 2>&1 || { echo "no stalwart.service (1.x) here" >&2; exit 1; }
+  V1_PASS=$(head -c 32 /dev/urandom | base64 | tr -d '/+=')
+  mkdir -p /run/credstore
+  chmod 0700 /run/credstore
+  printf '%s' "$V1_PASS" > "$MAINT"
+  chmod 0400 "$MAINT"
+  echo "1.x: maintenance (recovery mode on $V1_URL only)"
+  systemctl restart stalwart.service
+  for _ in $(seq 120); do
+    curl -sf -m 2 -o /dev/null "$V1_URL/healthz/live" && return 0
+    sleep 1
+  done
+  echo "1.x did not start in maintenance" >&2
+  exit 1
+}
+
+# curl as USER (USER%admin acts as that account) on 1.x; the password goes through
+# stdin, not the command line.
+v1_curl() {
+  local user=$1
+  shift
+  printf 'user = "%s:%s"\n' "$user" "$V1_PASS" | curl -K - "$@"
 }
 
 # Load DUMP into a throwaway 0.15 on 127.0.0.1:$PORT and start it.
 start_scratch() {
   local dump=$1
   [ -d "$dump" ] && [ -n "$(ls -A "$dump")" ] || { echo "no dump in $dump" >&2; exit 1; }
-  trap cleanup EXIT
   rm -rf "$SCRATCH"
   mkdir -p "$SCRATCH"
   LPASS=$(head -c 32 /dev/urandom | base64 | tr -d '/+=')
@@ -101,7 +141,7 @@ local-keys = ["store.*", "directory.*", "tracer.*", "server.*", "certificate.*",
 EOF
   echo "loading $dump into a throwaway 0.15 (127.0.0.1:$PORT)"
   @S015@ --config="$SCRATCH/config.toml" --import "$dump" > "$SCRATCH/import.log" 2>&1 \
-    || { echo "import failed (log: $SCRATCH/import.log, kept until the next run)" >&2; trap - EXIT; exit 1; }
+    || { echo "import failed (log: $SCRATCH/import.log, kept until the next run)" >&2; KEEP_SCRATCH=1; exit 1; }
   @S015@ --config="$SCRATCH/config.toml" > "$SCRATCH/run.log" 2>&1 &
   PID=$!
   for _ in $(seq 120); do
@@ -175,21 +215,21 @@ cmd_inspect() {
 }
 
 v1_cli() {
-  STALWART_URL=$V1_URL STALWART_USER=admin STALWART_PASSWORD=$(tr -d '\r\n' < "$RECOVERY_SECRET") \
+  STALWART_URL=$V1_URL STALWART_USER=admin STALWART_PASSWORD=$V1_PASS \
     HOME=$WORK XDG_CACHE_HOME=$WORK/.cache stalwart-cli --no-color "$@"
 }
 
 cmd_accounts() {
   local dump=${1:-$DUMP_DEFAULT} dom name lp secrets body
-  curl -sf -m 5 -o /dev/null "$V1_URL/healthz/live" || { echo "1.x is not running on $V1_URL" >&2; exit 1; }
   start_scratch "$dump"
   list_accounts
+  v1_maintenance
   dom=$(v1_cli query Domain --json | jq -r --arg d "$DOMAIN" 'select(.name == $d) | .id' | head -1)
   [ -n "$dom" ] || { echo "no domain $DOMAIN in 1.x" >&2; exit 1; }
   for name in $(account_names); do
     lp=$(local_part "$name")
     # The account exists when the recovery administrator can open its JMAP session.
-    if curl -sf -o /dev/null -u "$lp@$DOMAIN%admin:$(tr -d '\r\n' < "$RECOVERY_SECRET")" "$V1_URL/jmap/session"; then
+    if v1_curl "$lp@$DOMAIN%admin" -sf -o /dev/null "$V1_URL/jmap/session"; then
       echo "$lp: already in 1.x"
       continue
     fi
@@ -214,10 +254,11 @@ cmd_accounts() {
 cmd_export() {
   local name lp
   [ -s "$ACCOUNTS" ] || { echo "run archive first" >&2; exit 1; }
+  v1_maintenance
   for name in $(account_names); do
     lp=$(local_part "$name")
     # The recovery administrator acts as the account (user%admin).
-    VANDELAY_PASSWORD=$(tr -d '\r\n' < "$RECOVERY_SECRET") vandelay --color never export -q --update-keywords \
+    VANDELAY_PASSWORD=$V1_PASS vandelay --color never export -q --update-keywords \
       --url "$V1_URL" --auth-basic "$lp@$DOMAIN%admin" --account-name "$lp@$DOMAIN" "$ARCHIVE/$lp.sqlite" \
       || echo "$lp: vandelay reported objects it did not copy (above)"
     echo "$lp: exported"
@@ -227,12 +268,13 @@ cmd_export() {
 
 cmd_check() {
   local name lp acc
+  v1_maintenance
   for name in $(account_names); do
     lp=$(local_part "$name")
-    acc=$(curl -sf -u "$lp@$DOMAIN%admin:$(tr -d '\r\n' < "$RECOVERY_SECRET")" "$V1_URL/jmap/session" \
+    acc=$(v1_curl "$lp@$DOMAIN%admin" -sf "$V1_URL/jmap/session" \
       | jq -r '.primaryAccounts["urn:ietf:params:jmap:mail"]')
     echo "$lp: archive $(vandelay --color never inspect "$ARCHIVE/$lp.sqlite" | grep -iE '^ *(email|mailbox)' | tr -s ' ' | tr '\n' ' ')"
-    curl -sf -u "$lp@$DOMAIN%admin:$(tr -d '\r\n' < "$RECOVERY_SECRET")" -H 'Content-Type: application/json' "$V1_URL/jmap/" \
+    v1_curl "$lp@$DOMAIN%admin" -sf -H 'Content-Type: application/json' "$V1_URL/jmap/" \
       -d "$(jq -nc --arg a "$acc" '{using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], methodCalls: [["Email/query", {accountId: $a, calculateTotal: true, limit: 1}, "q"], ["Mailbox/get", {accountId: $a, properties: ["totalEmails"]}, "m"]]}')" \
       | jq -r --arg lp "$lp" '"\($lp): 1.x emails \(.methodResponses[0][1].total), mailboxes \(.methodResponses[1][1].list | length)"'
   done

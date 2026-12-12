@@ -507,22 +507,39 @@ module for 1.x is merged; then `v1.nix` moves to it. Plan:
 How it is configured: 1.x keeps its settings in the database, not in a file.
 `config.json` names only the store (RocksDB in `/var/lib/stalwart-v1`, a new directory:
 `/var/lib/stalwart` of 0.15 is not touched). Everything else is a plan
-(`services.oriom-mail.v1.plan`, NDJSON, built from the options) that
-`stalwart-provision.service` applies with `stalwart-cli apply` after every start, then
-reloads the settings. The first start of an empty database runs Stalwart in recovery
-mode on `127.0.0.1:<httpPort>` to apply the plan before any public port opens. The
+(`services.oriom-mail.v1.plan`, NDJSON, built from the options). Every start of
+`stalwart.service` first runs Stalwart in recovery mode on `127.0.0.1:18181` only (no
+mail ports; Caddy does not reach it), with an administrator whose password is made for
+that run, applies the plan with `stalwart-cli apply`, stops it, and only then starts
+Stalwart normally: no public port opens before the plan is in. A change of the plan
+restarts `stalwart.service` (a few seconds without SMTP and IMAP; senders retry). The
 same listeners, limits, DKIM, routes, throttles, spam settings and Sieve scripts as
 0.15; settings made by hand in the webadmin that the plan also sets are overwritten at
 the next start.
 
 | Secret / option | |
 |---|---|
-| `mail-recovery-admin` (secret, new) | the plain password of the recovery administrator `admin` (`STALWART_RECOVERY_ADMIN`; `stalwart-provision` logs in with it). Required for `version = "1"`; `mail-admin-secret` is not used. A long random string: `openssl rand -base64 33`. It bypasses TOTP, so it stays in sops only |
+| `mail-recovery-admin` (secret, new) | a hash of the password of the recovery administrator `admin` (`STALWART_RECOVERY_ADMIN=admin:<hash>`; Stalwart verifies against it, `crates/common/src/auth/authentication.rs`, `authenticate_basic`). argon2id (`$argon2id$…`) or sha512-crypt (`$6$…`); `stalwart.service` refuses to start with anything else, since Stalwart would compare a plain value as it is. Nothing on the host signs in with it. Required for `version = "1"`; `mail-admin-secret` is not used. It bypasses TOTP, so the password is long and random (below) |
 | `version` | `"0.15"` (default) or `"1"` |
 | `v1.catchAllAddress` | the catch-all of `oriom.dev` (1.x has no `@oriom.dev` alias): the owner's account address, e.g. `"owner@oriom.dev"` |
 | `v1.oidc.enable`, `issuerUrl`, `audiences` | Kanidm as the directory (below). Off: accounts in Stalwart's own directory, as 0.15 |
 | `v1.maxAppPasswords` | `10` |
 | `v1.refreshTokenExpiry` | `"1d"` |
+
+Making the hash (owner; the password is typed twice at a prompt, never in argv or the
+shell history; only the hash is printed):
+
+```sh
+nix shell nixpkgs#libargon2 nixpkgs#openssl -c bash -c '
+  IFS= read -rsp "password: " p; echo >&2
+  IFS= read -rsp "again: " q; echo >&2
+  [ -n "$p" ] && [ "$p" = "$q" ] || { echo "no match" >&2; exit 1; }
+  printf %s "$p" | argon2 "$(openssl rand -base64 16)" -id -t 3 -m 16 -p 1 -e'
+```
+
+A password to type there: e.g. `openssl rand -base64 24`, kept in a password manager.
+Then `./bin/secret-edit.sh mail` and add the line `mail-recovery-admin: '<hash>'`
+(single quotes: the hash has `$`).
 
 ### Kanidm as the directory (owner)
 
@@ -549,7 +566,7 @@ administrator stays the way in when Kanidm is down.
    the refresh token behind a `__Host-` cookie; planned, see the webmail README).
 3. Stalwart reads the provider's metadata only when it starts or reloads (30 seconds of
    retries). If the client did not exist or Kanidm was down then, Bearer logins get
-   HTTP 500 ("Store not configured") until `systemctl restart stalwart-provision`.
+   HTTP 500 ("Store not configured") until `systemctl restart stalwart`.
 
 ### Moving 0.15 → 1.x (path B: a new 1.x, mail copied with vandelay)
 
@@ -565,11 +582,17 @@ directory under `/var/lib/oriom-mail-migrate/scratch`, a random master password,
 removed when it ends), and keeps one archive per account in
 `/var/lib/oriom-mail-migrate/archive/<name>.sqlite` (root only).
 
+`accounts`, `export` and `check` put 1.x in maintenance while they run: they write a
+one-time password to `/run/credstore/oriom-mail-maintenance` (root only) and restart
+`stalwart.service`, which then runs in recovery mode on `127.0.0.1:18181` only (no
+SMTP, IMAP or Caddy) with that password for `admin`; at the end the file is removed
+and Stalwart restarts normally. Senders retry meanwhile.
+
 | Command (as root) | |
 |---|---|
 | `oriom-mail-migrate archive [DUMP]` | archive every account of the dump; prints the time per account and `vandelay inspect` |
 | `oriom-mail-migrate inspect` | counts in the archives |
-| `oriom-mail-migrate accounts [DUMP]` | 1.x: create each account that is missing, with its aliases, password hash and TOTP (as the recovery administrator) |
+| `oriom-mail-migrate accounts [DUMP]` | 1.x: create each account that is missing, with its aliases, password hash and TOTP (in maintenance, as the one-time administrator) |
 | `oriom-mail-migrate export` | 1.x: copy the archives in (`--update-keywords`: a second run adds only what is new) |
 | `oriom-mail-migrate check` | counts in the archives and in 1.x |
 
