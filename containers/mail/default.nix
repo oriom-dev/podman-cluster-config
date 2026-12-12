@@ -170,7 +170,7 @@ let
   '';
 in
 {
-  imports = [ ./v1.nix ];
+  imports = [ ./v1.nix ./session.nix ];
 
   options.services.oriom-mail = {
     enable = lib.mkEnableOption "the oriom.dev mail server (Stalwart)";
@@ -292,6 +292,9 @@ in
         # sha512-crypt); Stalwart verifies against it. Provisioning and
         # oriom-mail-migrate use one-time administrators of their own (v1.nix).
         "mail-recovery-admin"
+        # session.enable: the client secret of the Kanidm client oriom-mail (the
+        # gateway's; `kanidm system oauth2 show-basic-secret oriom-mail`).
+        "mail-session-oidc-secret"
       ]);
       default = [ ];
       example = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" ];
@@ -507,7 +510,8 @@ in
         } // lib.optionalAttrs (!v015) {
           # 1.x has no /api/oauth: Stalwart's own sign-in page (/login, authorization
           # code with PKCE). Without it the webmail uses its password form (0.15).
-          signIn = "authorize";
+          # With session.enable: Kanidm through the gateway at /session/*.
+          signIn = if cfg.session.enable then "session" else "authorize";
         };
         description = "Served as /config.json (read by the webmail at start).";
       };
@@ -924,6 +928,13 @@ in
             header Content-Security-Policy "sandbox; default-src 'none'"
             reverse_proxy 127.0.0.1:${toString cfg.httpPort}
           }
+        '' + lib.optionalString (cfg.webmail.enable && cfg.session.enable) ''
+          # Sign-in with Kanidm: the gateway (session.nix). Stalwart's own sign-in
+          # pages and token endpoints are not published.
+          handle /session/* {
+            reverse_proxy 127.0.0.1:${toString cfg.session.port}
+          }
+        '' + lib.optionalString (cfg.webmail.enable && !cfg.session.enable) ''
           # Sign-in (lib/auth/stalwart-oauth.ts in the webmail). POST only; the rest
           # of /api (management) and /auth stays closed.
           @signin {
@@ -933,7 +944,7 @@ in
           handle @signin {
             reverse_proxy 127.0.0.1:${toString cfg.httpPort}
           }
-        '' + lib.optionalString (cfg.webmail.enable && !v015) ''
+        '' + lib.optionalString (cfg.webmail.enable && !v015 && !cfg.session.enable) ''
           # 1.x: Stalwart's sign-in page (password, TOTP, passkey, consent), its two
           # assets, and the client description it shows. GET only.
           @signinPage {

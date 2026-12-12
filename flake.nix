@@ -32,7 +32,7 @@
     # The webmail (static site) served at https://mail.oriom.dev/ (containers/mail).
     # Pinned like timep: move the rev only after a review. Private, fetched over SSH.
     webmail = {
-      url = "git+ssh://git@gitlab.com/oriom/webmail?rev=a5dee850f68d65331e449c2025e78f85ce1e46e1";
+      url = "git+ssh://git@gitlab.com/oriom/webmail?rev=20a56a3e4de0d8e3991138b97a5e3f1097c2e65b";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -214,6 +214,13 @@
         # containers/mail with Stalwart 1.x (version = "1"): first start, the plan,
         # Sieve, SMTP, IMAP, certificate renewal, export (1 QEMU VM; needs KVM).
         mail1 = import ./tests/mail1.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+          inherit inputs;
+        };
+        # Stages 5 and 6: the webmail's sign-in with Kanidm through the gateway at
+        # /session/*, Stalwart switched to Kanidm as its directory (1 QEMU VM; needs KVM).
+        mail-session = import ./tests/mail-session.nix {
           pkgs = nixpkgs.legacyPackages.${hostSystem};
           inherit (nixpkgs) lib;
           inherit inputs;

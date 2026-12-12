@@ -315,7 +315,8 @@ let
       };
     })
 
-  ] ++ lib.optionals cfg.webmail.enable [
+  ] ++ lib.optionals (cfg.webmail.enable && !cfg.session.enable) [
+    # (Not with session.enable: the webmail then signs in with Kanidm, session.nix.)
     # The webmail signs in with Stalwart's own authorization endpoint (/login, code +
     # PKCE) and comes back to https://mail.oriom.dev/ (the webmail's root page passes
     # ?code= on to the app). Public client: no secret. Mail, contacts and calendars;
