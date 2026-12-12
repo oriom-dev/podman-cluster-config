@@ -2,9 +2,16 @@
   // Nodes join with single-use tagged pre-auth keys, so no user owns them.
   //   tag:ingress  kagoya-vps (public entry point, holds primary data)
   //   tag:worker   home-desktop (lower trust, may be offline)
+  //   tag:pending  a new node before its registration PR is merged: may do nothing
+  //                and only the management terminal may reach its SSH
+  //                (nodes/README.md, bin/node-preauth.sh)
+  //   tag:admin    the management terminal (WSL NixOS on desktop-1,
+  //                bin/admin-tailnet.sh); reaches node SSH, nothing reaches it
   "tagOwners": {
     "tag:ingress": [],
-    "tag:worker": []
+    "tag:worker": [],
+    "tag:pending": [],
+    "tag:admin": []
   },
   // Default deny. A worker can never open a connection to the ingress node.
   "acls": [
@@ -21,6 +28,14 @@
       "action": "accept",
       "src": ["tag:ingress"],
       "dst": ["tag:worker:9925"]
+    },
+    {
+      // Management over the tailnet: SSH to a pending node (to fetch its
+      // registration bundle) and to the worker nodes. Nothing may open a
+      // connection to tag:admin, and tag:pending has no rule as a source.
+      "action": "accept",
+      "src": ["tag:admin"],
+      "dst": ["tag:pending:22", "tag:worker:22"]
     }
   ]
 }
