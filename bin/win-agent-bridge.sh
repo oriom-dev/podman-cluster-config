@@ -5,7 +5,7 @@
 # dies with the ssh that started it.
 #
 #   ProxyCommand  <repo>/bin/win-agent-bridge.sh proxy %h %p %r
-#   IdentityAgent ${XDG_RUNTIME_DIR}/win-agent/%r@%h:%p
+#   IdentityAgent ${XDG_RUNTIME_DIR}/win-agent/%r@%h_%p
 #       Used by nodes/ssh_config: starts the bridge, then carries the SSH
 #       connection itself over the admin tailnet (bin/admin-tailnet.sh). The TCP
 #       connection leaves from WSL, not from Windows: the node VMs have no inbound
@@ -56,7 +56,8 @@ case ${1:-} in
   proxy)
     [[ $# -eq 4 ]] || { echo 'usage: win-agent-bridge.sh proxy HOST PORT USER' >&2; exit 2; }
     host=$2 port=$3 user=$4
-    start_bridge "$dir/$user@$host:$port"
+    # No colon in the socket name: socat reads it as a parameter separator.
+    start_bridge "$dir/${user}@${host}_${port}"
     # Not exec: the trap must stop the bridge when the connection ends.
     tailnet_nc "$host" "$port"
     ;;

@@ -19,7 +19,7 @@ Host home-desktop-next 100.64.*
   # Or the desktop1 Ed25519 key in the Windows agent, through the bridge; use
   # these two lines instead of the three above:
   #   ProxyCommand REPO/bin/win-agent-bridge.sh proxy %h %p %r
-  #   IdentityAgent ${XDG_RUNTIME_DIR}/win-agent/%r@%h:%p
+  #   IdentityAgent ${XDG_RUNTIME_DIR}/win-agent/%r@%h_%p
 
 # The VPS (Headscale), by name; the bin/ scripts reach it the same way without this
 # file (bin/lib/headscale-ssh.sh): ssh -F nodes/ssh_config kagoya-vps
