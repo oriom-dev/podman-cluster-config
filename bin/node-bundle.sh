@@ -2,7 +2,7 @@
 # Fetches a pending node's registration bundle over the admin tailnet and puts it
 # in nodes/<name>/bundle.json for the registration PR (gate 2, design §2.3).
 #
-#   bin/node-bundle.sh home-desktop-next 100.64.0.5
+#   bin/node-bundle.sh worker-1 <tailnet IP of the pending node>
 #
 # The fingerprint is recomputed with lib/node-bundle.nix (the same code as
 # `nix flake check`). Compare it with the one on the node's console (vmconnect)

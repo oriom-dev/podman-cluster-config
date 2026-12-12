@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Deploys the reviewed GitHub main to the home-desktop VM (roadmap M4 short command).
+# Deploys the reviewed GitHub main to the old home-desktop VM, now the configuration
+# home-desktop-old (roadmap M4 short command; only for a rollback to that VM).
+# The current home-desktop is a node: bin/node-deploy.sh home-desktop.
 #
 #   ./bin/home-desktop-deploy.sh            test-activate, health-check, then switch
 #   ./bin/home-desktop-deploy.sh status     show revision and health only
@@ -44,7 +46,7 @@ live=$(git -C "$repo" ls-remote https://github.com/oriom-dev/podman-cluster-conf
 [[ $commit == "$live" ]] || fail "local HEAD $commit is not live origin/main $live"
 
 rebuild=(nix shell --inputs-from "$repo" nixpkgs#nixos-rebuild-ng --command nixos-rebuild)
-target=(--flake "$repo#home-desktop" --target-host home-desktop --sudo --no-reexec)
+target=(--flake "$repo#home-desktop-old" --target-host home-desktop --sudo --no-reexec)
 
 note "test-activating $commit"
 "${rebuild[@]}" test "${target[@]}"

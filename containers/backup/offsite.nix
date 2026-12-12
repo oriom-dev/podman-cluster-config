@@ -8,11 +8,10 @@
 { config, lib, pkgs, ... }:
 let
   root = "/var/lib/backup";
-  # The receiver by its tailnet node name, not by address. The first name that the
-  # tailnet knows wins: home-desktop-next until the cut-over renames it home-desktop
-  # (and the old node home-desktop-old), so the rename needs no change here.
-  # `tailscale ip` resolves from the netmap: this host does not use MagicDNS.
-  receiverNames = [ "home-desktop-next" "home-desktop" ];
+  # The receiver by its tailnet node name, not by address; the first name that the
+  # tailnet knows wins. `tailscale ip` resolves from the netmap: this host does not
+  # use MagicDNS.
+  receiverNames = [ "home-desktop" ];
   port = 8000;
   user = "kagoya-vps";
   maxAgeSeconds = 48 * 3600;

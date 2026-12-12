@@ -62,8 +62,10 @@
           sops-nix.nixosModules.sops
           ./hosts/kagoya_vps
         ];
-        # Hyper-V VM on desktop-1; first install from `.#home-desktop-image`.
-        home-desktop = mkHost [
+        # The old home-desktop VM (Hyper-V VM `home-desktop` on desktop-1, stopped
+        # since the cut-over; tailnet name home-desktop-old). Kept for a rollback
+        # until that VM is removed; first install from `.#home-desktop-old-image`.
+        home-desktop-old = mkHost [
           sops-nix.nixosModules.sops
           ./hosts/home_desktop
         ];
@@ -72,11 +74,11 @@
         node-base = mkHost [
           ./nodes/_base
         ];
-        # The new home-desktop (nodes/README.md), deployed over the tailnet after
-        # its registration PR.
-        home-desktop-next = mkHost [
+        # home-desktop (nodes/README.md; VM kytos-home-desktop), deployed over the
+        # tailnet with bin/node-deploy.sh.
+        home-desktop = mkHost [
           sops-nix.nixosModules.sops
-          ./nodes/home-desktop-next
+          ./nodes/home-desktop
         ];
       };
 
@@ -129,8 +131,8 @@
 
       packages = nixpkgs.lib.recursiveUpdate perSystem.packages {
         ${hostSystem} = {
-          home-desktop-image =
-            nixosConfigurations.home-desktop.config.system.build.hypervImage;
+          home-desktop-old-image =
+            nixosConfigurations.home-desktop-old.config.system.build.hypervImage;
           # Generic node image for desktop-1 (nodes/hyperv/provision.ps1).
           node-image-hyperv =
             nixosConfigurations.node-base.config.system.build.hypervImage;

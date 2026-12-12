@@ -2,8 +2,8 @@
 # Deploys the reviewed GitHub main to a registered node over the admin tailnet,
 # until the pull-based deployment of the node-autojoin design (§5) exists.
 #
-#   bin/node-deploy.sh home-desktop-next          test-activate, health-check, then switch
-#   bin/node-deploy.sh home-desktop-next status   show revision and health only
+#   bin/node-deploy.sh home-desktop          test-activate, health-check, then switch
+#   bin/node-deploy.sh home-desktop status   show revision and health only
 #
 # Same steps as bin/home-desktop-deploy.sh, but the node is reached through
 # nodes/ssh_config (tag:admin on the tailnet, keys from the Windows agent through

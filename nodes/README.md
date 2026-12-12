@@ -1,6 +1,7 @@
 # Nodes built from the generic image
 
-First step of the node-autojoin design: build `home-desktop-next` on desktop-1 from
+First step of the node-autojoin design: build `home-desktop` (first as
+`home-desktop-next`, "Names" below) on desktop-1 from
 a declarative, generic image, let it make its own keys, and register it through two
 owner gates. The pull-based deployment (design §5) does not exist yet; until it
 does, a registered node is deployed with `bin/node-deploy.sh` over the tailnet.
@@ -15,7 +16,7 @@ does, a registered node is deployed with `bin/node-deploy.sh` over the tailnet.
 | `_base/data-disk.nix` | Blank data disk → btrfs `@data` at `/srv/data`, snapper snapshots |
 | `_base/admin-keys.nix` | Management keys |
 | `hyperv/provision.ps1` | Creates the VM (owner, administrator PowerShell) |
-| `home-desktop-next/` | The node's own configuration, deployed after registration |
+| `home-desktop/` | The node's own configuration, deployed after registration |
 | `ssh_config.example` | SSH over the admin tailnet with the Windows agent |
 | `../lib/node-bundle.nix` | Fingerprint of a bundle; `nix flake check` re-checks `nodes/*/bundle.json` |
 | `../tests/node-identity.nix` | VM test of all of the above except Hyper-V itself |
@@ -45,7 +46,8 @@ Owner gates are marked 🔑. Everything else is a script.
 5. Registration PR (a bot may open it): `bundle.json`, the known_hosts line in
    `nodes/known_hosts`, the age recipient in `.sops.yaml` for
    `containers/backup-receiver`, `sops updatekeys containers/backup-receiver/secrets.yaml`
-   (🔑 owner, needs the operator age key), and the node's address in `nodes/ssh_config`.
+   (🔑 owner, needs the operator age key), and the node's name on the `Host` line
+   of `nodes/ssh_config`. Known hosts and SSH use the tailnet name, not the address.
    🔑 Merge after comparing the PR's fingerprint with the console.
 6. 🔑 On the VPS: `headscale nodes tag -i <id> -t tag:worker` (the reconciler of
    design §2.4 does this later).
@@ -64,26 +66,30 @@ it (tailnet name, `nixosConfigurations.home-desktop`, `hosts/home_desktop`). So:
 
 | Phase | Hyper-V VM | Node (host, tailnet, `nodes/`, flake) |
 |---|---|---|
-| Old | `home-desktop` | `home-desktop` (`hosts/home_desktop`, 100.64.0.2) |
+| Old | `home-desktop` | `home-desktop` (`hosts/home_desktop`) |
 | Cut-over | `kytos-home-desktop` | `home-desktop-next` |
-| After the cut-over | `kytos-home-desktop` (unchanged) | `home-desktop` |
+| After the cut-over (now) | `kytos-home-desktop` (unchanged) | `home-desktop`; the old VM is `home-desktop-old` (stopped) |
 
-The rename after the cut-over, with the old VM stopped and its data moved:
+The rename after the cut-over, with the old VM stopped and its data moved (done
+2026-12-13):
 
 1. 🔑 VPS: `headscale nodes rename -i <old id> home-desktop-old`, then
    `headscale nodes rename -i <new id> home-desktop` (tailnet names are unique).
 2. A commit: `git mv nodes/home-desktop-next nodes/home-desktop`, `name =
-   "home-desktop"`; `hosts/home_desktop` becomes `nixosConfigurations.home-desktop-old`
-   (kept for a rollback until the old VM is removed); flake, `.sops.yaml` and
-   `nodes/ssh_config` follow.
-3. `bin/node-deploy.sh home-desktop`: the host name changes, and node-identity
-   rewrites its name and bundle (same keys; `_base/identity.nix`). Then on the
-   node `sudo tailscale set --hostname=home-desktop`, and `bin/node-bundle.sh
-   home-desktop <IP>` commits the renamed bundle; the bot checks that its SSH and
-   age keys are the registered ones, so no new console comparison is needed.
+   "home-desktop"`, and the bundle's name with its fingerprint recomputed from the
+   same keys (`lib/node-bundle.nix`); `hosts/home_desktop` becomes
+   `nixosConfigurations.home-desktop-old` (kept for a rollback until the old VM is
+   removed); flake, `.sops.yaml`, `nodes/known_hosts`, `nodes/ssh_config` and the
+   offsite receiver follow. No new console comparison is needed: the keys are the
+   registered ones.
+3. `bin/node-deploy.sh home-desktop`: node-identity rewrites its name and bundle
+   (same keys; `_base/identity.nix`), which must equal the committed bundle. Then
+   on the node `sudo hostname home-desktop` (switch does not change the running
+   kernel's name) and `sudo tailscale set --hostname=home-desktop` (the name the
+   node reports, shown by the dashboard).
 
-The tailnet IP does not change with the name, so the offsite backup and the
-Minecraft proxy (which use the IP) are not touched by the rename.
+The tailnet IP does not change with the name. The offsite backup finds its
+receiver by the tailnet name (`containers/backup/offsite.nix`).
 
 ## Management key
 

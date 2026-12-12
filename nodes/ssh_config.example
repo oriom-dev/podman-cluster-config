@@ -1,13 +1,13 @@
-# Copy to nodes/ssh_config (gitignored) and replace REPO and the addresses.
+# Copy to nodes/ssh_config (gitignored) and replace REPO.
 # The nodes are reached over the Headscale tailnet only (bin/admin-tailnet.sh up).
 # Use the ssh of the devShell (nix develop, OpenSSH 10.6p2): WSL's global ssh
 # (10.3p1) knows no ML-DSA keys.
-
-Host home-desktop-next
-  # `tailscale ip` of the node: bin/admin-tailnet.sh status
-  HostName 100.64.0.X
-
-Host home-desktop-next 100.64.*
+#
+# A registered node by its tailnet name, with no HostName: the ProxyCommand's
+# `tailscale nc` resolves the name from the admin tailnet, and nodes/known_hosts
+# pins the host key under that name. 100.64.* is for a pending node that has no
+# entry yet (bin/node-bundle.sh, by its address).
+Host home-desktop 100.64.*
   User operator
   UserKnownHostsFile REPO/nodes/known_hosts
   StrictHostKeyChecking yes

@@ -70,7 +70,7 @@ ssh -F hosts/home_desktop/ssh_config home-desktop   # ProxyJump via desktop-1
 ## First install / rebuild of the VM
 
 ```sh
-nix build .#home-desktop-image                     # 8 GB VHDX, grows on first boot
+nix build .#home-desktop-old-image                     # 8 GB VHDX, grows on first boot
 scp result/*.vhdx chiba@desktop-1:C:/HyperV/staging/home-desktop-image.vhdx
 scp hosts/home_desktop/provision.ps1 chiba@desktop-1:C:/HyperV/staging/
 ssh chiba@desktop-1 powershell -ExecutionPolicy Bypass -File C:\HyperV\staging\provision.ps1 -ImagePath C:\HyperV\staging\home-desktop-image.vhdx

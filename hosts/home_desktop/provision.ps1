@@ -43,7 +43,7 @@ Disable-NetAdapterBinding -Name $hostAlias -ComponentID ms_tcpip6
 New-Item -ItemType Directory -Force -Path $SystemDir, $DataDir | Out-Null
 $systemDisk = Join-Path $SystemDir "$VmName.vhdx"
 if (-not (Test-Path $systemDisk)) {
-    if (-not $ImagePath) { throw 'first run needs -ImagePath (nix build .#home-desktop-image)' }
+    if (-not $ImagePath) { throw 'first run needs -ImagePath (nix build .#home-desktop-old-image)' }
     Copy-Item -Path $ImagePath -Destination $systemDisk
     Resize-VHD -Path $systemDisk -SizeBytes $SystemDiskBytes
 }

@@ -1,13 +1,12 @@
-# home-desktop-next: the new home-desktop, built from the generic node image on
-# desktop-1 (nodes/README.md). It takes over the off-host backup receiver and the
-# dashboard agent from home-desktop, and is planned as the k3s server
-# (orchestrator) later, so it holds a post-quantum age identity of its own.
-# Its Hyper-V VM is kytos-home-desktop; the node takes the name home-desktop after
-# the cut-over (nodes/README.md, "Names").
+# home-desktop: built from the generic node image on desktop-1 (nodes/README.md).
+# It holds the off-host backup receiver and the dashboard agent, and is planned as
+# the k3s server (orchestrator) later, so it holds a post-quantum age identity of
+# its own. Its Hyper-V VM is kytos-home-desktop. It ran as home-desktop-next until
+# the cut-over (nodes/README.md, "Names"); the old VM is home-desktop-old.
 #
 # The first boot runs the generic image (`.#node-image-hyperv`); this
 # configuration is deployed over the tailnet once the registration PR is merged:
-#   - nodes/home-desktop-next/bundle.json  (bin/node-bundle.sh; owner checks the fingerprint)
+#   - nodes/home-desktop/bundle.json  (bin/node-bundle.sh; owner checks the fingerprint)
 #   - .sops.yaml: the bundle's age recipient for containers/backup-receiver, then
 #     `sops updatekeys containers/backup-receiver/secrets.yaml` by the owner
 { ... }:
@@ -19,13 +18,13 @@
   ];
 
   oriom.node = {
-    name = "home-desktop-next";
+    name = "home-desktop";
     ipv4 = { address = "10.250.0.3"; gateway = "10.250.0.1"; };
     secretsHolder = true;
   };
 
   # The node's own post-quantum age identity (nodes/_base/identity.nix), not one
-  # derived from the SSH host key as on home-desktop.
+  # derived from the SSH host key as on home-desktop-old.
   sops.age = {
     keyFile = "/var/lib/sops-nix/key.txt";
     sshKeyPaths = [ ];
