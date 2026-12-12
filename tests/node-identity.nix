@@ -93,7 +93,8 @@ pkgs.testers.runNixOSTest {
       ];
       virtualisation = {
         memorySize = 1536;
-        # vdb: the blank data disk; vdc: stands in for the old ext4 `data` disk.
+        # vdb: the blank data disk (found, as on Hyper-V: the largest blank disk);
+        # vdc: stands in for the old ext4 `data` disk, blank until the test formats it.
         emptyDiskImages = [ 1024 256 ];
         # The test VM replaces fileSystems with its own; add the data mount back.
         fileSystems."/srv/data" = config.oriom.node.dataDisk.fileSystem;
@@ -106,7 +107,6 @@ pkgs.testers.runNixOSTest {
         # The KVP address goes on a dummy NIC; eth1 carries the test network.
         interface = "kvp0";
         dataDisk = {
-          device = "/dev/vdb";
           keep = { hourly = 2; };
           minAgeSeconds = 0;
         };
@@ -174,6 +174,13 @@ pkgs.testers.runNixOSTest {
         # Network (network-online.target, hence tailscaled) and keys wait for KVP.
         node.wait_until_succeeds("journalctl -u node-identity.service | grep -q 'waiting for the KVP item oriom-node-name'", timeout=300)
         node.fail("test -e /etc/ssh/ssh_host_ed25519_key")
+        # Nothing else waits for the name: the console logs in and says why, and the
+        # blank data disk is already formatted and mounted (the largest blank disk).
+        node.wait_for_unit("getty@tty1.service")
+        node.succeed("grep -q 'waiting for its name' /run/issue.d/50-node-identity.issue")
+        node.wait_for_unit("srv-data.mount")
+        t.assertEqual(node.succeed("blkid -p -o value -s LABEL /dev/vdb").strip(), "node-data")
+        t.assertEqual(node.succeed("blkid -p -o value -s TYPE /dev/vdc || true").strip(), "")
         node.succeed("systemctl show -p ActiveState --value node-identity.service | grep -qx activating")
         items = {
             "oriom-node-name": "node-test",
@@ -256,8 +263,31 @@ pkgs.testers.runNixOSTest {
         node.succeed("echo keep > /srv/data/marker")
         node.succeed("systemctl restart data-disk-init.service")
         node.succeed("grep -q keep /srv/data/marker")
+        node.succeed("journalctl -u data-disk-init.service | grep -q 'node-data exists'")
         # home-desktop's old data disk attached for the migration: label `data`, ext4.
         node.succeed("mkfs.ext4 -q -L data /dev/vdc")
+        node.succeed("echo old > /tmp/old && mkdir -p /mnt/old && mount /dev/vdc /mnt/old && cp /tmp/old /mnt/old/ && umount /mnt/old")
+        node.succeed("systemctl restart data-disk-init.service")
+        t.assertEqual(node.succeed("blkid -o value -s TYPE /dev/vdc").strip(), "ext4")
+        # A first boot with the old disk's copy already attached: no node-data yet,
+        # one blank disk and one ext4 disk. Only the blank one is formatted (and
+        # mounted by the unit itself), the ext4 one keeps its files.
+        node.succeed("umount /srv/data && wipefs -a /dev/vdb && udevadm settle")
+        node.succeed("systemctl restart data-disk-init.service")
+        node.succeed("journalctl -u data-disk-init.service | grep -q 'formatting blank /dev/vdb'")
+        node.wait_for_unit("srv-data.mount")
+        node.succeed("btrfs subvolume show /srv/data/.snapshots")
+        t.assertEqual(node.succeed("blkid -o value -s TYPE /dev/vdc").strip(), "ext4")
+        node.succeed("mount -o ro /dev/vdc /mnt/old && grep -q old /mnt/old/old && umount /mnt/old")
+        # With every disk in use, nothing is formatted.
+        node.succeed("umount /srv/data && wipefs -a /dev/vdb && mkfs.ext4 -q /dev/vdb && udevadm settle")
+        node.succeed("systemctl restart data-disk-init.service")
+        node.succeed("journalctl -u data-disk-init.service | grep -q 'no blank disk'")
+        t.assertEqual(node.succeed("blkid -o value -s TYPE /dev/vdb").strip(), "ext4")
+        # Back to a node-data disk for the rest of the test.
+        node.succeed("wipefs -a /dev/vdb && udevadm settle && systemctl restart data-disk-init.service")
+        node.wait_for_unit("srv-data.mount")
+        node.succeed("echo keep > /srv/data/marker")
 
     with subtest("snapper keeps restorable snapshots within the limits"):
         # The hourly unit makes one; the helper does not make a second within the

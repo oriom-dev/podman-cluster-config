@@ -110,19 +110,26 @@ function Set-Kvp([string] $Name, [string] $Data) {
     $vmms, $vm = Get-KvpTarget
     Wait-WmiJob ($vmms.AddKvpItems($vm, @(New-KvpItem $Name $Data)))
 }
-function Wait-Kvp {
-    # The guest's KVP daemon must be up before items reach the pool file.
-    $deadline = (Get-Date).AddMinutes(5)
-    while ((Get-Date) -lt $deadline) {
-        $svc = Get-VMIntegrationService -VMName $VmName |
-            Where-Object { $_.Id -like '*2A34B1C2-FD73-4043-8C04-B0B4A3A2C9B6' }  # Key-Value Pair Exchange
-        $hb = Get-VMIntegrationService -VMName $VmName |
-            Where-Object { $_.Id -like '*84EAAE65-2F2E-45F5-9BB5-0E857DC8EB47' }  # Heartbeat
-        # PrimaryOperationalStatus is an enum; the description text is localised.
-        if ("$($hb.PrimaryOperationalStatus)" -eq 'Ok' -and $svc.Enabled) { return }
-        Start-Sleep -Seconds 3
+function Show-Integration {
+    Get-VMIntegrationService -VMName $VmName |
+        Format-Table Name, Enabled, PrimaryStatusDescription, SecondaryStatusDescription -AutoSize | Out-Host
+}
+function Set-KvpRetry([string] $Name, [string] $Data) {
+    # Hands an item over as soon as Hyper-V accepts it. The heartbeat is no longer a
+    # gate: on 2026-12-13 it did not report Ok within 5 minutes while the node sat
+    # waiting for its name. Host items are kept in the VM's configuration and reach
+    # the guest when its KVP daemon connects.
+    $deadline = (Get-Date).AddMinutes(10)
+    while ($true) {
+        try { Set-Kvp $Name $Data; return }
+        catch {
+            if ((Get-Date) -gt $deadline) {
+                Show-Integration
+                throw "KVP item $Name not accepted within 10 minutes: $($_.Exception.Message)"
+            }
+            Start-Sleep -Seconds 5
+        }
     }
-    throw "the VM did not report a heartbeat within 5 minutes"
 }
 
 switch ($Action) {
@@ -154,6 +161,7 @@ switch ($Action) {
     Get-VMNetworkAdapterExtendedAcl -VMName $VmName | Sort-Object Weight -Descending |
         Format-Table Direction, Action, RemoteIPAddress, Protocol, LocalPort, Stateful, Weight -AutoSize
     Get-VMSnapshot -VMName $VmName | Format-Table Name, CreationTime -AutoSize
+    Show-Integration
     return
 }
 'Remove' {
@@ -307,13 +315,13 @@ Get-VMNetworkAdapterExtendedAcl -VMName $VmName |
 
 # Start and hand over the parameters.
 if ((Get-VM -Name $VmName).State -ne 'Running') { Start-VM -Name $VmName }
-Wait-Kvp
 # The node keeps the first name it receives; once registered, its configuration
 # names it (nodes/_base/identity.nix).
-Set-Kvp 'oriom-node-name' $NodeName
-Set-Kvp 'oriom-ipv4' "$Ipv4/24"
-Set-Kvp 'oriom-gateway' "$Prefix.1"
-Set-Kvp 'oriom-secrets-holder' ($(if ($SecretsHolder) { '1' } else { '0' }))
+Set-KvpRetry 'oriom-node-name' $NodeName
+Set-KvpRetry 'oriom-ipv4' "$Ipv4/24"
+Set-KvpRetry 'oriom-gateway' "$Prefix.1"
+Set-KvpRetry 'oriom-secrets-holder' ($(if ($SecretsHolder) { '1' } else { '0' }))
+Show-Integration
 
 Get-VMNetworkAdapterExtendedAcl -VMName $VmName |
     Sort-Object Weight -Descending |

@@ -36,7 +36,11 @@ in
     systemd.services.node-identity = {
       description = "Node keys and registration bundle";
       wantedBy = [ "multi-user.target" ];
-      before = [ "sshd.service" "node-join.service" "getty@tty1.service" ];
+      # Not before getty: the console must log in and show the state while the node
+      # waits for provision.ps1; agetty re-reads /run/issue.d (agetty --reload).
+      # Waiting for the name has no time limit (the owner may run provision.ps1
+      # late), but it holds up only sshd and the join. The data disk is not needed.
+      before = [ "sshd.service" "node-join.service" ];
       requiredBy = [ "sshd.service" ];
       after = [ "hv-kvp.service" "local-fs.target" ];
       path = with pkgs; [ coreutils gnused openssh age jq util-linux gawk config.oriom.node.kvp.package ];
@@ -49,6 +53,11 @@ in
         set -euo pipefail
         umask 077
         install -d -m 0755 ${dir} /run/issue.d
+        issue() {
+          printf '%s\n' "$@" > /run/issue.d/50-node-identity.issue
+          chmod 0644 /run/issue.d/50-node-identity.issue
+          agetty --reload 2>/dev/null || true
+        }
 
         name=${if cfg.name != null then lib.escapeShellArg cfg.name else ""}
         if [ -n "$name" ]; then
@@ -61,6 +70,7 @@ in
           fi
           printf '%s\n' "$name" > ${dir}/name
         elif [ ! -s ${dir}/name ]; then
+          issue "" "  node: waiting for its name from provision.ps1 (Hyper-V KVP oriom-node-name)" ""
           until name=$(kvp-get oriom-node-name); do
             echo "waiting for the KVP item oriom-node-name (provision.ps1)"
             sleep 5
@@ -111,11 +121,7 @@ in
         chmod 0644 ${dir}/bundle.json.tmp
         mv ${dir}/bundle.json.tmp ${dir}/bundle.json
 
-        {
-          printf '\n  node %s   registration fingerprint  %s\n' "$name" "$fingerprint"
-          printf '  ssh host key %s\n\n' "$host_fp"
-        } > /run/issue.d/50-node-identity.issue
-        chmod 0644 /run/issue.d/50-node-identity.issue
+        issue "" "  node $name   registration fingerprint  $fingerprint" "  ssh host key $host_fp" ""
         echo "node $name fingerprint $fingerprint ssh $host_fp age ''${age_recipient:+yes}"
       '';
     };

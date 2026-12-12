@@ -8,6 +8,9 @@
   ];
 
   virtualisation.hypervGuest.enable = true;
+  # Heartbeat, KVP and the other integration services, loaded explicitly rather than
+  # left to udev's modalias matching (provision.ps1 hands the node its name over KVP).
+  boot.kernelModules = [ "hv_utils" ];
   # Built image size; provision.ps1 grows the VHDX, and the root partition and file
   # system follow on first boot (boot.growPartition, autoResize).
   virtualisation.diskSize = 8 * 1024;

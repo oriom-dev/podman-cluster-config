@@ -8,14 +8,19 @@
 # label differs from home-desktop's ext4 `data`, so the old data disk (or a copy of
 # it) can be attached for the migration without two disks claiming one label.
 #
-# The disk is formatted on boot only when it carries no signature at all (a new,
-# empty VHDX). A disk with any file system or partition table, such as the old
-# home-desktop's ext4 data disk, is never touched; it is then simply not mounted
-# here (the mount expects btrfs) and the node still boots (nofail).
-{ config, lib, pkgs, utils, ... }:
+# The disk is formatted on boot only when no `node-data` file system exists yet,
+# and only a disk that carries no signature at all (a new, empty VHDX). A disk with
+# any file system or partition table, such as the old home-desktop's ext4 data disk
+# or a copy of it, is never touched; it is then simply not mounted here (the mount
+# expects btrfs) and the node still boots (nofail).
+#
+# The disk is found, not named: Hyper-V's storvsc probes the SCSI LUNs in parallel,
+# so the data disk is not always /dev/sdb (on 2026-12-13 the first boot of
+# kytos-home-desktop timed out waiting for node-data). Of the whole disks without
+# partitions and without any signature, the largest is the data disk.
+{ config, lib, pkgs, ... }:
 let
   cfg = config.oriom.node.dataDisk;
-  deviceUnit = "${utils.escapeSystemdPath cfg.device}.device";
 in
 {
   options.oriom.node.dataDisk = {
@@ -24,8 +29,9 @@ in
       default = true;
     };
     device = lib.mkOption {
-      type = lib.types.str;
-      default = "/dev/sdb"; # second disk on the Hyper-V Gen2 SCSI controller
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "The disk to format; null: the largest blank whole disk.";
     };
     keep = lib.mkOption {
       type = lib.types.attrsOf lib.types.int;
@@ -60,25 +66,45 @@ in
 
     systemd.services.data-disk-init = {
       description = "Format a blank data disk as btrfs";
-      unitConfig = {
-        DefaultDependencies = false;
-        ConditionPathExists = cfg.device;
-      };
-      wantedBy = [ "srv-data.mount" ];
+      unitConfig.DefaultDependencies = false;
+      wantedBy = [ "srv-data.mount" "multi-user.target" ];
       before = [ "srv-data.mount" ];
-      after = [ deviceUnit "systemd-udevd.service" ];
-      wants = [ deviceUnit ];
-      path = with pkgs; [ util-linux btrfs-progs coreutils systemd ];
+      after = [ "systemd-udevd.service" "systemd-udev-trigger.service" ];
+      path = with pkgs; [ util-linux btrfs-progs coreutils gawk systemd ];
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
+        # Never holds up the boot for long; the node boots without /srv/data.
+        TimeoutStartSec = "3min";
       };
       script = ''
         set -euo pipefail
-        dev=${lib.escapeShellArg cfg.device}
-        if [ -n "$(blkid -p -o value -s TYPE "$dev" 2>/dev/null || true)" ] ||
-           [ -n "$(blkid -p -o value -s PTTYPE "$dev" 2>/dev/null || true)" ] ||
-           [ -n "$(wipefs --no-act --noheadings "$dev" 2>/dev/null || true)" ]; then
+        udevadm settle --timeout=30 || true
+        if blkid -c /dev/null -L node-data >/dev/null 2>&1; then
+          echo "node-data exists on $(blkid -c /dev/null -L node-data); nothing to format"
+          exit 0
+        fi
+        blank() {
+          [ -z "$(blkid -p -o value -s TYPE "$1" 2>/dev/null || true)" ] &&
+          [ -z "$(blkid -p -o value -s PTTYPE "$1" 2>/dev/null || true)" ] &&
+          [ -z "$(wipefs --no-act --noheadings "$1" 2>/dev/null || true)" ] &&
+          [ "$(lsblk -nr -o NAME "$1" | wc -l)" -eq 1 ]
+        }
+        dev=${if cfg.device != null then lib.escapeShellArg cfg.device else ""}
+        if [ -z "$dev" ]; then
+          best=0
+          while read -r name size type; do
+            [ "$type" = disk ] || continue
+            case $name in zram* | loop* | sr*) continue ;; esac
+            blank "/dev/$name" || continue
+            if [ "$size" -gt "$best" ]; then best=$size; dev=/dev/$name; fi
+          done < <(lsblk -dbn -o NAME,SIZE,TYPE)
+          if [ -z "$dev" ]; then
+            echo "no node-data file system and no blank disk; /srv/data stays unmounted"
+            lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL || true
+            exit 0
+          fi
+        elif ! blank "$dev"; then
           echo "$dev already carries a signature; leaving it alone"
           exit 0
         fi
@@ -92,6 +118,8 @@ in
         umount "$top"
         rmdir "$top"
         udevadm trigger --settle "$dev" || true
+        # The mount may have given up waiting for the label meanwhile.
+        systemctl start --no-block srv-data.mount
       '';
     };
 
