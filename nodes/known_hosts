@@ -2,3 +2,5 @@
 # bin/node-bundle.sh). Used by nodes/ssh_config (UserKnownHostsFile).
 # kagoya-vps (Headscale, reached as operator@headscale.oriom.dev by bin/lib/headscale-ssh.sh)
 kagoya-vps ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID7uB5cKzxX5RvQdQ2SYM5xoYHlJFEvmWTUeOazg7Ibx
+# home-desktop-next (nodes/home-desktop-next/bundle.json, fingerprint 7b13-5945-6c0c-ad43-fba5-9266)
+100.64.0.4 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICx9FHHfMYe1JDd00uZm2VITq78m3A57oxT2DemBBjV3
