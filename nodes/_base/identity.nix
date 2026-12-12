@@ -51,19 +51,25 @@ in
         install -d -m 0755 ${dir} /run/issue.d
 
         name=${if cfg.name != null then lib.escapeShellArg cfg.name else ""}
-        if [ -z "$name" ]; then
-          if [ -s ${dir}/name ]; then
-            name=$(cat ${dir}/name)
-          else
-            until name=$(kvp-get oriom-node-name); do
-              echo "waiting for the KVP item oriom-node-name (provision.ps1)"
-              sleep 5
-            done
+        if [ -n "$name" ]; then
+          # A registered node: its reviewed configuration names it. This is how a
+          # node is renamed (home-desktop-next -> home-desktop after the cut-over);
+          # the keys stay, the bundle and its fingerprint follow the new name.
+          [[ $name =~ ^[a-z0-9-]{1,63}$ ]] || { echo "invalid node name: $name" >&2; exit 1; }
+          if [ -s ${dir}/name ] && [ "$(cat ${dir}/name)" != "$name" ]; then
+            echo "renaming the node from $(cat ${dir}/name) to $name"
           fi
+          printf '%s\n' "$name" > ${dir}/name
+        elif [ ! -s ${dir}/name ]; then
+          until name=$(kvp-get oriom-node-name); do
+            echo "waiting for the KVP item oriom-node-name (provision.ps1)"
+            sleep 5
+          done
+          [[ $name =~ ^[a-z0-9-]{1,63}$ ]] || { echo "invalid node name: $name" >&2; exit 1; }
+          # The generic image keeps the first name it is given: KVP cannot change
+          # the fingerprint under the owner.
+          printf '%s\n' "$name" > ${dir}/name
         fi
-        [[ $name =~ ^[a-z0-9-]{1,63}$ ]] || { echo "invalid node name: $name" >&2; exit 1; }
-        # The first name sticks: the fingerprint must not change under the owner.
-        [ -s ${dir}/name ] || printf '%s\n' "$name" > ${dir}/name
         name=$(cat ${dir}/name)
 
         holder=${if cfg.secretsHolder == null then "" else if cfg.secretsHolder then "1" else "0"}

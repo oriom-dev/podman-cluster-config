@@ -7,15 +7,23 @@ Run from an administrator Windows PowerShell (5.1). Safe to re-run: an existing 
 its disks and the switch are kept; settings and port ACLs are re-applied.
 
   # 1. create and start the VM (once; re-running re-applies the settings)
-  powershell -ExecutionPolicy Bypass -File provision.ps1 -VmName home-desktop-next `
-      -Ipv4 10.250.0.3 -ImagePath S:\HyperV\staging\node-image-hyperv.vhdx
+  powershell -ExecutionPolicy Bypass -File provision.ps1 -NodeName worker-1 `
+      -Ipv4 10.250.0.4 -ImagePath S:\HyperV\staging\node-image-hyperv.vhdx
   # 2. after the owner issued the one-time key on the VPS (bin/node-preauth.sh)
-  powershell -ExecutionPolicy Bypass -File provision.ps1 -VmName home-desktop-next -Action SetJoinKey
+  powershell -ExecutionPolicy Bypass -File provision.ps1 -VmName kytos-worker-1 -Action SetJoinKey
   # 3. once the node is on the tailnet
-  powershell -ExecutionPolicy Bypass -File provision.ps1 -VmName home-desktop-next -Action ClearJoinKey
+  powershell -ExecutionPolicy Bypass -File provision.ps1 -VmName kytos-worker-1 -Action ClearJoinKey
   # show the state; undo (the VHDX files stay unless -DeleteDisks)
-  powershell -ExecutionPolicy Bypass -File provision.ps1 -VmName home-desktop-next -Action Status
-  powershell -ExecutionPolicy Bypass -File provision.ps1 -VmName home-desktop-next -Action Remove
+  powershell -ExecutionPolicy Bypass -File provision.ps1 -VmName kytos-worker-1 -Action Status
+  powershell -ExecutionPolicy Bypass -File provision.ps1 -VmName kytos-worker-1 -Action Remove
+
+Names: -NodeName is the node's role name (host name, tailnet, nodes/<name>, k3s).
+The Hyper-V VM is named "kytos-<node name>" by default, so the host shows what it
+belongs to (Kytos, this cluster). For a while a VM can carry a node name that
+differs from its VM name: the replacement of home-desktop runs as node
+home-desktop-next in VM kytos-home-desktop, and the node is renamed to home-desktop
+after the cut-over (nodes/README.md, "Names"). The VM name, its folders and its
+VHDX names never change.
 
 Differences from hosts/home_desktop/provision.ps1 (the current home-desktop):
   - No inbound exception at all: management is over the Headscale tailnet
@@ -36,7 +44,8 @@ only; every private, CGNAT (tailnet), loopback, link-local, multicast and reserv
 IPv4 range and all IPv6 denied both ways; DHCP guard, router guard, no MAC spoofing.
 #>
 param(
-    [Parameter(Mandatory = $true)]
+    [ValidatePattern('^[a-z0-9-]{1,63}$')]
+    [string] $NodeName,
     [ValidatePattern('^[a-z0-9-]{1,63}$')]
     [string] $VmName,
     [ValidateSet('Create', 'SetJoinKey', 'ClearJoinKey', 'Status', 'Remove')]
@@ -61,6 +70,10 @@ param(
     [switch] $DeleteDisks
 )
 $ErrorActionPreference = 'Stop'
+if (-not $VmName) {
+    if (-not $NodeName) { throw '-NodeName (to create) or -VmName is required' }
+    $VmName = "kytos-$NodeName"
+}
 if (-not $SystemDir) { $SystemDir = "${SystemDrive}:\HyperV\$VmName" }
 if (-not $DataDir) { $DataDir = "S:\HyperV\$VmName" }
 $ns = 'root\virtualization\v2'
@@ -167,6 +180,7 @@ switch ($Action) {
 }
 
 # --- Create / re-apply -----------------------------------------------------------
+if (-not $NodeName) { throw '-NodeName is required to create or re-apply (the node name, for example home-desktop-next)' }
 if (-not $Ipv4) { throw '-Ipv4 is required (for example 10.250.0.3)' }
 if ($Ipv4 -notmatch "^$([regex]::Escape($Prefix))\.(\d{1,3})$" -or [int]$Matches[1] -lt 2 -or [int]$Matches[1] -gt 254) {
     throw "-Ipv4 must be $Prefix.2 to $Prefix.254"
@@ -294,7 +308,9 @@ Get-VMNetworkAdapterExtendedAcl -VMName $VmName |
 # Start and hand over the parameters.
 if ((Get-VM -Name $VmName).State -ne 'Running') { Start-VM -Name $VmName }
 Wait-Kvp
-Set-Kvp 'oriom-node-name' $VmName
+# The node keeps the first name it receives; once registered, its configuration
+# names it (nodes/_base/identity.nix).
+Set-Kvp 'oriom-node-name' $NodeName
 Set-Kvp 'oriom-ipv4' "$Ipv4/24"
 Set-Kvp 'oriom-gateway' "$Prefix.1"
 Set-Kvp 'oriom-secrets-holder' ($(if ($SecretsHolder) { '1' } else { '0' }))
@@ -304,5 +320,5 @@ Get-VMNetworkAdapterExtendedAcl -VMName $VmName |
     Format-Table Direction, Action, RemoteIPAddress, Protocol, LocalPort, Stateful, Weight -AutoSize
 Get-VM -Name $VmName | Format-List Name, State, ProcessorCount, DynamicMemoryEnabled, MemoryStartup,
     MemoryMinimum, MemoryMaximum, CheckpointType, AutomaticStartAction
-Write-Host "Open the console (vmconnect localhost $VmName): it shows the node name and its"
+Write-Host "Open the console (vmconnect localhost $VmName): it shows the node name ($NodeName) and its"
 Write-Host "registration fingerprint. Write the fingerprint down for the registration PR."

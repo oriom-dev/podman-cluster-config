@@ -2,6 +2,8 @@
 # desktop-1 (nodes/README.md). It takes over the off-host backup receiver and the
 # dashboard agent from home-desktop, and is planned as the k3s server
 # (orchestrator) later, so it holds a post-quantum age identity of its own.
+# Its Hyper-V VM is kytos-home-desktop; the node takes the name home-desktop after
+# the cut-over (nodes/README.md, "Names").
 #
 # The first boot runs the generic image (`.#node-image-hyperv`); this
 # configuration is deployed over the tailnet once the registration PR is merged:

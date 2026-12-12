@@ -30,12 +30,12 @@ Owner gates are marked 🔑. Everything else is a script.
    provision.ps1 puts the system disk (root and Nix store, at most 32 GB) on C:
    and the data disk on S:; `-SystemDrive S` keeps everything off C:.
 2. 🔑 Administrator Windows PowerShell on desktop-1:
-   `provision.ps1 -VmName home-desktop-next -Ipv4 10.250.0.3 -ImagePath S:\HyperV\staging\node-image-hyperv.vhdx`.
+   `provision.ps1 -NodeName home-desktop-next -VmName kytos-home-desktop -Ipv4 10.250.0.3 -ImagePath S:\HyperV\staging\node-image-hyperv.vhdx`.
    The VM starts, receives its name and address through KVP, makes its keys and
    shows `node home-desktop-next  registration fingerprint xxxx-…` on its console
-   (`vmconnect localhost home-desktop-next`). Write the fingerprint down.
+   (`vmconnect localhost kytos-home-desktop`). Write the fingerprint down.
 3. 🔑 Join key: `bin/node-preauth.sh tag:pending` (key to the clipboard), then
-   `provision.ps1 -VmName home-desktop-next -Action SetJoinKey` and paste. The node
+   `provision.ps1 -VmName kytos-home-desktop -Action SetJoinKey` and paste. The node
    joins as `tag:pending`. Then `-Action ClearJoinKey`.
 4. Management terminal: `bin/admin-tailnet.sh up` (the first time:
    🔑 `bin/node-preauth.sh tag:admin --stdout | bin/admin-tailnet.sh up`), then
@@ -50,6 +50,40 @@ Owner gates are marked 🔑. Everything else is a script.
 6. 🔑 On the VPS: `headscale nodes tag -i <id> -t tag:worker` (the reconciler of
    design §2.4 does this later).
 7. `bin/node-deploy.sh home-desktop-next` from the merged main.
+
+## Names
+
+Kytos is the name of this cluster. Node names are role names: the host name, the
+tailnet name, `nodes/<name>` and the k3s node are all `home-desktop`, `worker-1`
+and so on. Only the Hyper-V VM says what it belongs to: `kytos-<node name>`
+(provision.ps1's default; the old VM `home-desktop` keeps its name until it is
+removed).
+
+The replacement of home-desktop cannot take the name while the old VM still owns
+it (tailnet name, `nixosConfigurations.home-desktop`, `hosts/home_desktop`). So:
+
+| Phase | Hyper-V VM | Node (host, tailnet, `nodes/`, flake) |
+|---|---|---|
+| Old | `home-desktop` | `home-desktop` (`hosts/home_desktop`, 100.64.0.2) |
+| Cut-over | `kytos-home-desktop` | `home-desktop-next` |
+| After the cut-over | `kytos-home-desktop` (unchanged) | `home-desktop` |
+
+The rename after the cut-over, with the old VM stopped and its data moved:
+
+1. 🔑 VPS: `headscale nodes rename -i <old id> home-desktop-old`, then
+   `headscale nodes rename -i <new id> home-desktop` (tailnet names are unique).
+2. A commit: `git mv nodes/home-desktop-next nodes/home-desktop`, `name =
+   "home-desktop"`; `hosts/home_desktop` becomes `nixosConfigurations.home-desktop-old`
+   (kept for a rollback until the old VM is removed); flake, `.sops.yaml` and
+   `nodes/ssh_config` follow.
+3. `bin/node-deploy.sh home-desktop`: the host name changes, and node-identity
+   rewrites its name and bundle (same keys; `_base/identity.nix`). Then on the
+   node `sudo tailscale set --hostname=home-desktop`, and `bin/node-bundle.sh
+   home-desktop <IP>` commits the renamed bundle; the bot checks that its SSH and
+   age keys are the registered ones, so no new console comparison is needed.
+
+The tailnet IP does not change with the name, so the offsite backup and the
+Minecraft proxy (which use the IP) are not touched by the rename.
 
 ## Management key
 

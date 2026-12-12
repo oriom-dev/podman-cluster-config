@@ -40,7 +40,7 @@ key=$(issue)
 printf '%s' "$key" | "$clip"
 unset key
 echo "A $tag key (single use, 30 minutes) is on the Windows clipboard."
-echo 'Paste it at the prompt of:  provision.ps1 -VmName <name> -Action SetJoinKey'
+echo 'Paste it at the prompt of:  provision.ps1 -VmName kytos-<node name> -Action SetJoinKey'
 read -rp 'Press Enter to clear the clipboard. ' _
 printf '' | "$clip"
 echo 'clipboard cleared'
