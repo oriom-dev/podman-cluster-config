@@ -1,0 +1,16 @@
+# Copy to nodes/ssh_config (gitignored) and replace REPO and the addresses.
+# The nodes are reached over the Headscale tailnet only (bin/admin-tailnet.sh up);
+# keys come from the Windows OpenSSH agent through bin/win-agent-bridge.sh, which
+# runs only while ssh runs.
+
+Host home-desktop-next
+  # `tailscale ip` of the node: bin/admin-tailnet.sh status
+  HostName 100.64.0.X
+
+Host home-desktop-next 100.64.*
+  User operator
+  ProxyCommand REPO/bin/win-agent-bridge.sh proxy %h %p %r
+  IdentityAgent ${XDG_RUNTIME_DIR}/win-agent/%r@%h:%p
+  UserKnownHostsFile REPO/nodes/known_hosts
+  StrictHostKeyChecking yes
+  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512

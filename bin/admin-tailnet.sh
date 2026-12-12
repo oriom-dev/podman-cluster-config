@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# The management terminal (WSL NixOS on desktop-1) on the Headscale tailnet as
+# tag:admin, only while it is needed. tailscaled runs as the current user in
+# userspace-networking mode: no root, no TUN device, nothing added to the global
+# NixOS configuration and nothing on Windows. SSH reaches the nodes through
+# `tailscale nc` (bin/win-agent-bridge.sh proxy, nodes/ssh_config).
+#
+#   bin/admin-tailnet.sh up        start; the first time it asks for a tag:admin key
+#   bin/admin-tailnet.sh status
+#   bin/admin-tailnet.sh down      stop (the login stays in the state directory)
+#
+# First login: the owner issues a key on the VPS and pipes it in, so it is never
+# printed:  bin/node-preauth.sh tag:admin --stdout | bin/admin-tailnet.sh up
+#
+# Needs tailscale (devShell: nix develop).
+set -euo pipefail
+
+state=${XDG_STATE_HOME:-$HOME/.local/state}/oriom-admin-tailnet
+socket=${ADMIN_TAILNET_SOCKET:-${XDG_RUNTIME_DIR:-/tmp}/oriom-admin-tailnet.sock}
+login_server=${HEADSCALE_URL:-https://headscale.oriom.dev}
+hostname=${ADMIN_TAILNET_HOSTNAME:-admin-desktop1}
+ts() { tailscale --socket="$socket" "$@"; }
+
+running() { [[ -S $socket ]] && ts status --json >/dev/null 2>&1; }
+
+case ${1:-} in
+  up)
+    install -d -m 0700 "$state"
+    if ! running; then
+      rm -f "$socket"
+      setsid tailscaled --tun=userspace-networking --statedir="$state" --socket="$socket" \
+        --port=0 >"$state/tailscaled.log" 2>&1 < /dev/null &
+      echo $! > "$state/tailscaled.pid"
+      for _ in $(seq 50); do running && break; sleep 0.2; done
+      running || { echo "tailscaled did not start; see $state/tailscaled.log" >&2; exit 1; }
+    fi
+    backend=$(ts status --json | sed -n 's/.*"BackendState": *"\([A-Za-z]*\)".*/\1/p' | head -n 1)
+    opts=(--login-server="$login_server" --hostname="$hostname" --accept-dns=false
+          --accept-routes=false --shields-up)
+    if [[ $backend != Running ]]; then
+      # Logged in before: just connect again. Otherwise a key is needed.
+      if [[ $backend == NeedsLogin || $backend == NoState ]] || ! ts up "${opts[@]}" --timeout=20s; then
+        if [[ -t 0 ]]; then
+          read -rsp 'tag:admin pre-auth key (input hidden): ' key; echo
+        else
+          read -r key
+        fi
+        f=$(mktemp); trap 'rm -f "$f"' EXIT
+        printf '%s' "$key" > "$f"; unset key
+        ts up "${opts[@]}" --auth-key="file:$f" --timeout=60s
+      fi
+    fi
+    echo "admin tailnet up: $(ts ip -4)"
+    ;;
+  status)
+    running || { echo 'down'; exit 1; }
+    ts status
+    ;;
+  down)
+    if [[ -f $state/tailscaled.pid ]]; then
+      kill "$(cat "$state/tailscaled.pid")" 2>/dev/null || true
+      rm -f "$state/tailscaled.pid"
+    fi
+    rm -f "$socket"
+    echo 'admin tailnet down'
+    ;;
+  *)
+    echo 'usage: admin-tailnet.sh up | status | down' >&2
+    exit 2
+    ;;
+esac
