@@ -42,7 +42,8 @@ if [[ ${2:-} == status ]]; then
   exit
 fi
 
-[[ -z $(git -C "$repo" status --porcelain=v1 --untracked-files=all) ]] || fail 'deploy requires a clean working tree'
+changes=$(git -C "$repo" status --porcelain=v1 --untracked-files=all) || fail 'failed to read the working tree status'
+[[ -z $changes ]] || fail 'deploy requires a clean working tree'
 commit=$(git -C "$repo" rev-parse HEAD)
 live=$(git -C "$repo" ls-remote https://github.com/oriom-dev/podman-cluster-config.git refs/heads/main | cut -f1)
 [[ $commit == "$live" ]] || fail "local HEAD $commit is not live origin/main $live"
@@ -60,7 +61,8 @@ for _ in $(seq 30); do
 done
 if ! health; then
   note 'unhealthy: restoring the boot profile'
-  remote 'sudo /nix/var/nix/profiles/system/bin/switch-to-configuration switch'
+  remote 'sudo /nix/var/nix/profiles/system/bin/switch-to-configuration switch' ||
+    fail 'unhealthy, and restoring the boot profile failed'
   fail 'deployment rolled back'
 fi
 

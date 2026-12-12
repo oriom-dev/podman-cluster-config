@@ -19,6 +19,8 @@ cleanup() {
   local status=$?
   trap - EXIT HUP INT TERM
   if (( transaction_active == 1 )); then
+    # Leaving before `complete` is a failed rollback, whatever status got here.
+    (( status != 0 )) || status=1
     note 'restoring the system active before this rollback'
     run_remote recover.sh || {
       printf 'critical: automatic recovery failed; run ./bin/vps-recover.sh\n' >&2

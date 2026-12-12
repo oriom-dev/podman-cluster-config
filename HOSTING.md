@@ -111,7 +111,7 @@ file_server
 1. **要件を聞く。** 必要なメモリと CPU、速さが大事か、データを持つか、公開するドメインとポート、秘密情報の変数名、ヘルスチェックのパス、落ちたときに一時停止ページでよいか。
 2. **定義を受け取る。** `containers/<name>/` に、`default.nix`（コンテナ、Caddy の virtualHost、必要ならファイアウォール）、Containerfile とソース、README を置く形で受け取ります。外部リポジトリの実装は、このリポジトリの `containers/<name>/default.nix` から読み込みます（`containers/README.md`）。
 3. **別のワーカーがレビューとセキュリティチェックをする。** この文書の決まりに沿っているか、公開範囲、権限、秘密情報の扱いを見ます。`nix flake check` が通ることも確かめます。
-4. **デプロイする。** VPS は `./bin/vps-deploy.sh`、desktop は `./bin/home-desktop-deploy.sh`。新しい公開はオーナーの OK を得てから行います。
+4. **デプロイする。** VPS は `./bin/vps-deploy.sh`、desktop は `./bin/home-desktop-deploy.sh`。新しい公開はオーナーの OK を得てから行います。デプロイのスクリプトは、どこで止まっても 0 以外で終わります。成否は終了コードで判断します。`| tail` や `| tee` を付けると、パイプの終了コードはスクリプトのものではなくなるので、`set -o pipefail` を付けるか `${PIPESTATUS[0]}` を見ます。終了コードの扱いは `bash tests/deploy-exit-codes.sh` で確かめられます（ssh などをスタブにするので、VPS にもノードにも触りません）。
 5. **動作を確かめ、ロールバック手順を残す。** 外からヘルスチェックのパスを叩いて確かめます。戻すときは `./bin/vps-rollback.sh`（VPS）か、コミットの revert と再デプロイです。
 
 ## 将来の計画

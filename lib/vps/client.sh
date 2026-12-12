@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 
+# Functions run inside $(...) (release_commit, build_system) keep set -e, so a
+# failed step there stops the command substitution instead of being skipped.
+shopt -s inherit_errexit
+
 LIB_DIR=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 REPO_ROOT=$(CDPATH='' cd -- "$LIB_DIR/../.." && pwd -P)
 readonly REPO_ROOT
@@ -52,10 +56,13 @@ require_lf_worktree() {
 # Refuse to release while a secret still holds a `__SET_ME_*__` placeholder.
 # Prints only file and variable names, never values.
 require_complete_secrets() {
-  local file missing=0 plain names
+  local file files missing=0 plain names
   [[ -n ${SOPS_AGE_KEY_FILE:-} ]] || export SOPS_AGE_KEY_FILE="$REPO_ROOT/.config/age.txt"
   [[ -s $SOPS_AGE_KEY_FILE ]] || fail "operator age key not found: $SOPS_AGE_KEY_FILE"
+  files=$(git -C "$REPO_ROOT" ls-files 'containers/*/secrets.yaml') ||
+    fail 'failed to list the secrets files'
   while IFS= read -r file; do
+    [[ -n $file ]] || continue
     plain=$(sops --config "$REPO_ROOT/.sops.yaml" -d "$REPO_ROOT/$file" 2>/dev/null) ||
       fail "cannot decrypt $file with $SOPS_AGE_KEY_FILE"
     names=$(grep -oE '[A-Za-z0-9_]+=__SET_ME_[A-Z0-9_]*__' <<<"$plain" | cut -d= -f1 || true)
@@ -64,7 +71,7 @@ require_complete_secrets() {
       printf 'error: %s has unset values: %s\n' "$file" "$(tr '\n' ' ' <<<"$names")" >&2
       missing=1
     fi
-  done < <(git -C "$REPO_ROOT" ls-files 'containers/*/secrets.yaml')
+  done <<< "$files"
   (( missing == 0 )) || fail 'set them with ./bin/secret-edit.sh SERVICE'
 }
 
@@ -106,9 +113,10 @@ live_main_commit() {
 }
 
 release_commit() {
-  local branch upstream origin_url commit remote_commit
-  [[ -z $(git -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all) ]] ||
-    fail 'deploy requires a clean working tree'
+  local changes branch upstream origin_url commit remote_commit
+  changes=$(git -C "$REPO_ROOT" status --porcelain=v1 --untracked-files=all) ||
+    fail 'failed to read the working tree status'
+  [[ -z $changes ]] || fail 'deploy requires a clean working tree'
   branch=$(git -C "$REPO_ROOT" symbolic-ref --quiet --short HEAD) ||
     fail 'deploy requires an attached branch'
   [[ $branch == main ]] || fail "deploy requires branch main, found $branch"
