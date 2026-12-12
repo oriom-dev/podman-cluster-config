@@ -361,6 +361,11 @@ pkgs.testers.runNixOSTest {
         new.fail("curl -sf -u 'tool@oriom.dev:${toolPassword}' http://127.0.0.1:8180/jmap/session")
         # The alias from 0.15 receives mail in 1.x.
         send(new, "toolme@oriom.dev", "t-three")
-        new.wait_until_succeeds("oriom-mail-migrate check | grep -q 'tool: 1.x emails 3'", timeout=300)
+        # Delivered in normal operation (check runs in maintenance, where the queue stops).
+        new.wait_until_succeeds("q=$(STALWART_URL=http://127.0.0.1:8180 STALWART_USER=admin STALWART_PASSWORD=test-recovery-password "
+                                "stalwart-cli --no-color query QueuedMessage --json) && [ -z \"$q\" ]", timeout=300)
+        out = new.succeed("oriom-mail-migrate check 2>&1")
+        print(out)
+        assert "tool: 1.x emails 3" in out, out
   '';
 }
