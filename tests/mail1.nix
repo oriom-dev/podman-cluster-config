@@ -18,6 +18,11 @@
 # - port 465: login, From check (oriom-submit), local delivery;
 # - IMAP 993: TLS 1.3 only;
 # - Caddy publishes JMAP only;
+# - the web interface on the tailnet host (adminTailnet, without the sidecar): its
+#   index.html names the registered client oriom-mail-webui; sign-in on that host
+#   back to https://<tailnet host>/account/oauth/callback, then an app password made
+#   with that token works for IMAP;
+#   a client_id URL (client metadata document) is still refused;
 # - a new certificate is used after the restart that ACME's reload causes;
 # - stalwart-export.service writes a dump and starts Stalwart again;
 # - no errors about the configuration in the journal.
@@ -38,6 +43,7 @@ let
       echo 'mail-dkim-rsa: |'; sed 's/^/  /' rsa.pem
       echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
       echo 'mail-copy-to: |'; echo '  ${copyTo}'
+      echo 'mail-admin-ts-env: TS_AUTHKEY=unused'
     } > plain.yaml
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
       --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
@@ -124,6 +130,38 @@ let
             print("data-refused", e.smtp_code)
         except smtplib.SMTPResponseException as e:
             print("error", e.smtp_code)
+    elif cmd == "app-password":
+        # app-password TOKEN: as /account does, through the admin listener (the
+        # tailnet sidecar's upstream), with the token from the web interface's client.
+        def call(path, body=None):
+            data = None if body is None else json.dumps(body).encode()
+            r = urllib.request.Request("http://127.0.0.1:8181" + path, data=data,
+                                       method="GET" if data is None else "POST")
+            r.add_header("Host", "${adminHost}")
+            r.add_header("Authorization", "Bearer " + sys.argv[2])
+            if data is not None:
+                r.add_header("Content-Type", "application/json")
+            with urllib.request.urlopen(r) as resp:
+                return json.loads(resp.read())
+        s = call("/jmap/session")
+        acc = s["primaryAccounts"].get("urn:stalwart:jmap") or s["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+        res = call("/jmap/", {"using": ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"],
+                              "methodCalls": [["x:AppPassword/set", {"accountId": acc,
+                                               "create": {"a": {"description": "thunderbird"}}}, "0"]]})
+        print(json.dumps(res))
+    elif cmd == "imap":
+        # imap USER PASSWORD
+        import imaplib
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        try:
+            m = imaplib.IMAP4_SSL("127.0.0.1", 993, ssl_context=ctx, timeout=20)
+            m.login(sys.argv[2], sys.argv[3])
+            m.logout()
+            print(json.dumps({"ok": True}))
+        except imaplib.IMAP4.error as e:
+            print(json.dumps({"ok": False, "error": str(e)}))
     elif cmd == "tls":
         import socket
         ctx = ssl.create_default_context()
@@ -141,6 +179,7 @@ let
 
   # Through the VM's own eth1 address: Stalwart 1.x refuses (400) an X-Forwarded-For
   # that names a loopback address, which is what Caddy sends for a client on 127.0.0.1.
+  adminHost = "mail-admin.tailc8f497.ts.net";
   caddyCurl = "curl -sk --resolve mail.oriom.dev:443:$(ip -4 -o addr show dev eth1 | tr -s ' ' | cut -d' ' -f4 | cut -d/ -f1)";
   certDir = "/var/lib/mail-test-cert";
 in
@@ -156,7 +195,7 @@ pkgs.testers.runNixOSTest {
     virtualisation.memorySize = 2048;
     virtualisation.diskSize = 4096;
     environment.systemPackages = [ helper pkgs.curl pkgs.openssl pkgs.jq ];
-    networking.hosts."127.0.0.1" = [ "mail.oriom.dev" ];
+    networking.hosts."127.0.0.1" = [ "mail.oriom.dev" adminHost ];
 
     services.oriom-mail = {
       enable = true;
@@ -170,6 +209,9 @@ pkgs.testers.runNixOSTest {
       caddyLocalCerts = true;
       sourceAddresses.ipv4 = "127.0.0.1";
       v1.catchAllAddress = "owner@oriom.dev";
+      # The admin listener on 127.0.0.1:8181 and the web interface's client; the
+      # sidecar itself (tailscaled) is off below (no tailnet here).
+      adminTailnet.enable = true;
       # A stand-in for the webmail's files: the test checks the sign-in paths and
       # Stalwart's OAuth client, not the app (its own repository tests that).
       webmail.enable = true;
@@ -205,6 +247,8 @@ pkgs.testers.runNixOSTest {
       fi
     '';
 
+    systemd.services.podman-mail-admin-ts.enable = lib.mkForce false;
+
     services.caddy.enable = true;
     services.caddy.globalConfig = ''
       local_certs
@@ -217,7 +261,7 @@ pkgs.testers.runNixOSTest {
     sops.age.keyFile = "/var/lib/sops-test/key.txt";
     sops.age.sshKeyPaths = [ ];
     sops.gnupg.sshKeyPaths = [ ];
-    sops.secrets = lib.genAttrs [ "mail-admin-secret" "mail-recovery-admin" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" ]
+    sops.secrets = lib.genAttrs [ "mail-admin-secret" "mail-recovery-admin" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" "mail-admin-ts-env" ]
       (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
   };
 
@@ -236,7 +280,7 @@ pkgs.testers.runNixOSTest {
     start_all()
     mail.wait_for_unit("stalwart.service", timeout=600)
     mail.wait_for_unit("caddy.service")
-    for port in [25, 465, 993, 8180, 443]:
+    for port in [25, 465, 993, 8180, 8181, 443]:
         mail.wait_for_open_port(port)
 
     with subtest("first start in recovery mode, then only this module's listeners"):
@@ -246,7 +290,7 @@ pkgs.testers.runNixOSTest {
         mail.succeed("test ! -e /var/lib/stalwart")
         ss = mail.succeed("ss -ltnpH | grep stalwart")
         print(ss)
-        assert "127.0.0.1:8180" in ss, ss
+        assert "127.0.0.1:8180" in ss and "127.0.0.1:8181" in ss, ss
         for port in ("25", "465", "993"):
             assert f"*:{port} " in ss or f"[::]:{port} " in ss, (port, ss)
         for port in ("8080", "443", "4190", "995", "110", "143", "18181"):
@@ -263,7 +307,7 @@ pkgs.testers.runNixOSTest {
         assert code == "401", code
         out = cli("query NetworkListener --json")
         names = sorted(json.loads(l)["name"] for l in out.splitlines() if l.strip())
-        assert names == ["http", "imaps", "smtp", "submissions"], names
+        assert names == ["admin", "http", "imaps", "smtp", "submissions"], names
         code = mail.succeed("curl -s -o /dev/null -w '%{http_code}' -u admin:test-admin-password http://127.0.0.1:8180/jmap/session").strip()
         assert code == "401", code
 
@@ -362,6 +406,50 @@ pkgs.testers.runNixOSTest {
         other = signin("owner@oriom.dev", "${ownerPassword}", "https://evil.example/")
         print(other)
         assert "token_status" not in other, other
+
+    with subtest("web interface on the tailnet host: registered client, sign-in, app password"):
+        # Stalwart unpacks the interface after the start; its index.html then names
+        # the registered client.
+        mail.wait_until_succeeds("curl -sf -H 'Host: ${adminHost}' http://127.0.0.1:8181/account/ | grep -q 'name=\"oauth-client-id\" content=\"oriom-mail-webui\"'", timeout=180)
+        page = mail.succeed("curl -sf -H 'Host: ${adminHost}' http://127.0.0.1:8181/admin/")
+        assert 'content="oriom-mail-webui"' in page, page[:500]
+        cid = json.loads([l for l in cli("query OAuthClient --json").splitlines() if "oriom-mail-webui" in l][0])["id"]
+        client = json.loads(cli(f"get OAuthClient {cid} --json"))
+        print(client)
+        assert sorted(client["redirectUris"]) == ["https://${adminHost}/account/oauth/callback",
+                                                  "https://${adminHost}/admin/oauth/callback"], client
+        # The interface reads its endpoints from /api/discover on its own host: they
+        # are relative, so sign-in (/login, /api/auth, /auth/token) stays on the
+        # tailnet host. Here through the admin listener, the sidecar's upstream.
+        disc = json.loads(mail.succeed("curl -sf -H 'Host: ${adminHost}' http://127.0.0.1:8181/api/discover/owner@oriom.dev"))
+        print(disc)
+        assert disc["authorization_endpoint"] == "/login" and disc["token_endpoint"] == "/auth/token", disc
+        def admin_signin(cid, redirect, env=""):
+            out = mail.succeed(
+                f"{env} ${pkgs.python3.interpreter} ${./stalwart1-signin.py} "
+                f"http://${adminHost}:8181 '{cid}' {redirect} owner@oriom.dev '${ownerPassword}'")
+            return json.loads(out.strip().splitlines()[-1])
+        out = admin_signin("oriom-mail-webui", "https://${adminHost}/account/oauth/callback", "SIGNIN_ACCESS=1")
+        assert out["login"] == "authenticated" and out["state_ok"], {k: v for k, v in out.items() if k != "access"}
+        assert out["redirect"] == "https://${adminHost}/account/oauth/callback", out["redirect"]
+        assert out["token_status"] == 200 and out["access"], out["token_status"]
+        access = out["access"]
+        res = json.loads(mail.succeed(f"mailtest app-password '{access}'"))
+        print(json.dumps(res, indent=1))
+        created = res["methodResponses"][0][1]["created"]["a"]
+        secret = created.get("secret") or created.get("password")
+        assert secret, created
+        r = json.loads(mail.succeed(f"mailtest imap owner@oriom.dev '{secret}'"))
+        assert r["ok"], r
+        r = json.loads(mail.succeed("mailtest imap owner@oriom.dev 'not-the-app-password'"))
+        assert not r["ok"], r
+        # Another host's redirect is refused for this client, and a client_id URL
+        # (client metadata document) is still refused.
+        for cid, redirect in [("oriom-mail-webui", "https://evil.example/account/oauth/callback"),
+                              ("https://evil.example/oauth-client.json", "https://evil.example/account/oauth/callback")]:
+            bad = admin_signin(cid, redirect)
+            print(cid, bad)
+            assert "token_status" not in bad, bad
 
     def fingerprint():
         return mail.succeed("openssl s_client -connect 127.0.0.1:465 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256").strip()

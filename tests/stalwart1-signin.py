@@ -4,6 +4,9 @@ without a browser: POST /api/auth (what Stalwart's /login page sends), then
 
 usage: stalwart1-signin.py BASE CLIENT_ID REDIRECT_URI USER PASSWORD [TOTP_SECRET|-] [--no-mfa]
 
+With SIGNIN_ACCESS=1 in the environment, the access token is printed ("access") and
+the refresh token is neither used nor revoked.
+
 With TOTP_SECRET (base32), the first try is without the code and must answer
 mfaRequired; the code is then computed (RFC 6238) and sent as mfaToken.
 """
@@ -86,7 +89,11 @@ if location:
             "redirect_uri": redirect_uri, "code_verifier": verifier + "x"}, form=True)
         out["reuse_status"] = status
         refresh = tok.get("refresh_token")
-        if refresh:
+        if os.environ.get("SIGNIN_ACCESS"):
+            # Hand the access token on (for the next step of a test) instead of
+            # refreshing and revoking.
+            out["access"] = access
+        elif refresh:
             # As the webmail does: refresh with client_id (1.x requires it),
             # then revoke at logout; the revoked token must not refresh again.
             status, tok2 = post("/auth/token", {

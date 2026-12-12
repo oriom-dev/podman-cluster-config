@@ -517,6 +517,16 @@ same listeners, limits, DKIM, routes, throttles, spam settings and Sieve scripts
 0.15; settings made by hand in the webadmin that the plan also sets are overwritten at
 the next start.
 
+Web interface on the tailnet (`adminTailnet`, `https://mail-admin.<tailnet>/admin` and
+`/account`, e.g. for app passwords): it signs in with the registered client
+`oriom-mail-webui` (redirects back to the tailnet host only), which Stalwart writes into
+its `index.html` (`Application.oauthClientId`). Without it the interface uses a URL on
+its own host as client_id (a client metadata document); Stalwart trusts those only on
+its public URL, so on the tailnet host it ended in "Client metadata documents are
+disabled". Metadata documents stay disabled (Stalwart's default): no client from
+another site. Sign-in stays on the tailnet host (`/login`, `/auth/token`: the
+interface's discovery gives relative endpoints).
+
 | Secret / option | |
 |---|---|
 | `mail-recovery-admin` (secret, new) | a hash of the password of the recovery administrator `admin` (`STALWART_RECOVERY_ADMIN=admin:<hash>`; Stalwart verifies against it, `crates/common/src/auth/authentication.rs`, `authenticate_basic`). argon2id (`$argon2id$…`) or sha512-crypt (`$6$…`); `stalwart.service` refuses to start with anything else, since Stalwart would compare a plain value as it is. Nothing on the host signs in with it. Required for `version = "1"`; `mail-admin-secret` is not used. It bypasses TOTP, so the password is long and random (below) |

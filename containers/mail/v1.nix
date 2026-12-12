@@ -32,6 +32,15 @@ let
   hostname = "mail.${domain}";
   has = name: builtins.elem name cfg.secrets;
   ts = cfg.adminTailnet;
+  adminHost = "${lib.removePrefix "svc:" ts.service}.${ts.tailnetDomain}";
+  # The web interface (/admin, /account) on the tailnet signs in with this registered
+  # client. Without it the interface uses a client metadata document URL on its own
+  # host as client_id; Stalwart recognizes those only on its trusted hosts (the public
+  # URL, mail.oriom.dev), so the tailnet host fell through to metadata documents,
+  # which stay disabled ("Client metadata documents are disabled"). Stalwart puts this
+  # id into the interface's index.html (Application.oauthClientId).
+  webuiClientId = "oriom-mail-webui";
+  webuiPrefixes = [ "admin" "account" ];
 
   pkg = v1.package;
   cli = v1.cliPackage;
@@ -280,6 +289,20 @@ let
         dkim-ed25519 = dkim "Dkim1Ed25519Sha256" "mail-dkim-ed25519" cfg.dkimSelectors.ed25519;
       }))
 
+  ] ++ lib.optionals ts.enable [
+    # The web interface's client on the tailnet host: redirects back to that host
+    # only. Stalwart treats it as first-party (the client id is the Application's).
+    # Client metadata documents stay disabled: no client_id URL from elsewhere.
+    (upsert "OAuthClient" [ "clientId" ] {
+      webui-client = {
+        clientId = webuiClientId;
+        description = "Stalwart Web Interface (tailnet)";
+        redirectUris = set (map (p: "https://${adminHost}/${p}/oauth/callback") webuiPrefixes);
+        postLogoutRedirectUris = set (map (p: "https://${adminHost}/${p}/login") webuiPrefixes);
+        grantTypes = set [ "authorizationCode" "refreshToken" ];
+      };
+    })
+  ] ++ [
     # The web interface from the package (Stalwart would download the latest one,
     # which needs a newer Stalwart than nixpkgs').
     (upsert "Application" [ "description" ] {
@@ -287,7 +310,8 @@ let
         description = "Stalwart Web Interface";
         enable = true;
         resourceUrl = "file://${pkg.webui}/webui.zip";
-        urlPrefix = set [ "/admin" "/account" ];
+        urlPrefix = set (map (p: "/${p}") webuiPrefixes);
+        oauthClientId = if ts.enable then webuiClientId else null;
       };
     })
 
