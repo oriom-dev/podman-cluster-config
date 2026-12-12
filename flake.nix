@@ -187,6 +187,12 @@
           inherit (nixpkgs) lib;
           inherit inputs;
         };
+        # containers/happyview/jetstream-watchdog.nix against a stand-in HappyView and
+        # its cursor row in SQLite (1 QEMU VM; needs KVM; about 5 minutes).
+        happyview-watchdog = import ./tests/happyview-watchdog.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+        };
         # containers/kanidm behind Caddy: OIDC discovery, authorization code with
         # PKCE, service-account API tokens, online backup (1 QEMU VM; needs KVM).
         kanidm = import ./tests/kanidm.nix {

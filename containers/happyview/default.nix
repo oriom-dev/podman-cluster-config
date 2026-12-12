@@ -53,6 +53,13 @@ in
       environmentFile = config.sops.templates."happyview.env".path;
     };
 
+    # Info only. At debug, happyview::jetstream logs every Jetstream event (about
+    # 90,000 lines an hour), which filled the 1 GB journal in under a day; the
+    # watchdog reads the database, not the log. tower_http per-request lines and sqlx
+    # queries stay out as well.
+    virtualisation.oci-containers.containers.happyview.environment.RUST_LOG =
+      "happyview=info,tower_http=info,sqlx=warn";
+
     # Sidecar: imports BSAF posts into HappyView and publishes them to the PDS relay.
     services.mosimo-bsaf = {
       enable = true;
