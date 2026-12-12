@@ -26,6 +26,7 @@ let
   credDir = "/run/credentials/stalwart.service";
   cred = name: "%{file:${credDir}/${name}}%";
   has = name: builtins.elem name cfg.secrets;
+  v015 = cfg.version == "0.15";
   sopsPath = name: config.sops.secrets.${name}.path;
 
   certFiles =
@@ -151,8 +152,100 @@ let
   '';
 in
 {
+  imports = [ ./v1.nix ];
+
   options.services.oriom-mail = {
     enable = lib.mkEnableOption "the oriom.dev mail server (Stalwart)";
+
+    version = lib.mkOption {
+      type = lib.types.enum [ "0.15" "1" ];
+      default = "0.15";
+      description = ''
+        Stalwart release line. "0.15": nixpkgs' services.stalwart, data in
+        /var/lib/stalwart. "1": Stalwart 1.x run by ./v1.nix, data in
+        /var/lib/stalwart-v1 (the 0.15 data is kept). Moving between them copies the
+        mail with vandelay (README, "Stalwart 1.x"); switching this alone starts
+        with an empty server.
+      '';
+    };
+
+    v1 = {
+      package = lib.mkPackageOption pkgs "stalwart_1" { };
+      cliPackage = lib.mkPackageOption pkgs "stalwart-cli" { };
+
+      catchAllAddress = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "owner@oriom.dev";
+        description = ''
+          Account address that receives mail for unknown oriom.dev addresses (the
+          catch-all of directInbound). 1.x keeps it on the domain, not as an alias.
+        '';
+      };
+
+      maxAppPasswords = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 10;
+        description = "App passwords per account (IMAP, SMTP and other Basic logins).";
+      };
+
+      refreshTokenExpiry = lib.mkOption {
+        type = lib.types.str;
+        default = "1d";
+        description = ''
+          Lifetime of Stalwart's own OAuth refresh tokens without use (web interface,
+          stalwart-cli). Kept at 1d as with 0.15 (owner's decision).
+        '';
+      };
+
+      oidc = {
+        enable = lib.mkEnableOption ''
+          Kanidm as the account directory: sign-in with Kanidm (OIDC bearer tokens).
+          Passwords are then not accepted for Basic logins (IMAP, SMTP); app passwords
+          and the recovery administrator still are'';
+        issuerUrl = lib.mkOption {
+          type = lib.types.str;
+          example = "https://auth.oriom.dev/oauth2/openid/oriom-mail";
+          description = "Issuer of the Kanidm OAuth2 client (Kanidm has one issuer per client).";
+        };
+        audiences = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          example = [ "oriom-mail" ];
+          description = "Accepted `aud` values: the Kanidm client ids whose tokens Stalwart takes.";
+        };
+        claimUsername = lib.mkOption {
+          type = lib.types.str;
+          default = "preferred_username";
+          description = ''
+            Claim with the login name; without an `@` the domain oriom.dev is added.
+            Kanidm puts the SPN (name@auth.oriom.dev) there unless the client has
+            prefer-short-username set.
+          '';
+        };
+        unscopedTokens = lib.mkOption {
+          type = lib.types.enum [ "reject" "interoperable" "full" ];
+          default = "interoperable";
+          description = ''
+            Tokens without the urn:ietf:params:oauth:scope:* scopes (Kanidm cannot
+            issue scopes with colons): "interoperable" gives mail, contacts,
+            calendars and files, never management.
+          '';
+        };
+      };
+
+      extraPlan = lib.mkOption {
+        type = lib.types.listOf lib.types.attrs;
+        default = [ ];
+        internal = true;
+        description = "Operations appended to the plan (tests: offline DNS, sender checks off).";
+      };
+
+      plan = lib.mkOption {
+        type = lib.types.package;
+        readOnly = true;
+        description = "The NDJSON plan given to `stalwart-cli apply` (secrets are file references).";
+      };
+    };
 
     directInbound = lib.mkOption {
       type = lib.types.bool;
@@ -172,6 +265,10 @@ in
         "mail-dkim-rsa"
         "mail-dkim-ed25519"
         "mail-copy-to"
+        # version = "1": the recovery administrator's password, in plain text (1.x
+        # accepts a crypt hash for its own login, but the provisioning unit signs in
+        # with it).
+        "mail-recovery-admin"
       ]);
       default = [ ];
       example = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" ];
@@ -407,7 +504,7 @@ in
 
   config = lib.mkIf cfg.enable (lib.mkMerge [
     {
-      services.stalwart = {
+      services.stalwart = lib.mkIf v015 {
         enable = true;
         # nixpkgs' 0.15.5 with upstream's 0.16.0 fix of the HTTP auth cache: an
         # expired OAuth token was accepted from the cache (patches/, README). Built
@@ -675,7 +772,7 @@ in
         };
       };
 
-      systemd.services.stalwart = {
+      systemd.services.stalwart = lib.mkIf v015 {
         # Measured on 2026-12-11: about 1.9 GiB available on the VPS. A single
         # account needs far less; raise after a week of measurements if needed.
         serviceConfig = {
@@ -687,7 +784,7 @@ in
       # Consistent dump for restic (containers/backup runs it in the `daily` job).
       # RocksDB cannot be copied while open, so Stalwart stops for the export
       # (about a minute; senders retry, queued mail stays in the database).
-      systemd.services.stalwart-export = {
+      systemd.services.stalwart-export = lib.mkIf v015 {
         description = "Stalwart: export all data to /var/lib/stalwart-export";
         path = [ pkgs.coreutils pkgs.util-linux config.systemd.package ];
         serviceConfig = {
@@ -795,7 +892,7 @@ in
           # of /api (management) and /auth stays closed.
           @signin {
             method POST
-            path /api/oauth /auth/token
+            path ${if v015 then "/api/oauth /auth/token" else "/auth/token"}
           }
           handle @signin {
             reverse_proxy 127.0.0.1:${toString cfg.httpPort}

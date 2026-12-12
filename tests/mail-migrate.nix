@@ -1,0 +1,285 @@
+# mail-migrate: moving the mail from Stalwart 0.15 to 1.x with vandelay, and back
+# (README, "Stalwart 1.x").
+#
+#   nix build .#vmTests.mail-migrate -L
+#
+# Two VMs: `old` runs containers/mail as now (0.15), `new` runs it with
+# version = "1". Checks:
+# - vandelay reads the 0.15 account over JMAP into an archive and writes it into the
+#   1.x account: the same mailboxes (Categories, Unregistered), messages (by
+#   Message-ID), keywords ($seen, $flagged, $cat_*) and Sieve scripts (the active
+#   `oriom` script that includes the global category script);
+# - mail received by 1.x after the move is filed by the moved script;
+# - a second export with --update-keywords adds only what changed since (flags set on
+#   0.15 after the first copy, a message received in between);
+# - back: the 1.x account copied into a fresh 0.15 account gives the same contents.
+{ pkgs, lib, inputs, ... }:
+let
+  ownerPassword = "Owner-Passw0rd-2026!";
+
+  fixture = pkgs.runCommand "mail-migrate-fixture"
+    { nativeBuildInputs = [ pkgs.age pkgs.sops pkgs.openssl ]; } ''
+    mkdir -p $out
+    age-keygen -o $out/key.txt 2> /dev/null
+    openssl genpkey -algorithm ed25519 -out ed.pem
+    {
+      echo "mail-admin-secret: '$(openssl passwd -6 test-admin-password)'"
+      echo 'mail-recovery-admin: test-recovery-password'
+      echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
+    } > plain.yaml
+    sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
+      --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
+    openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=mail.oriom.dev \
+      -addext subjectAltName=DNS:mail.oriom.dev \
+      -keyout $out/tls-key.pem -out $out/tls-cert.pem 2> /dev/null
+  '';
+
+  helper = pkgs.writeScriptBin "mig" ''
+    #!${pkgs.python3}/bin/python3
+    import base64, json, smtplib, sys, urllib.request
+
+    def client(base, user, password):
+        auth = "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()
+        def req(method, path, body=None, ctype="application/json"):
+            data = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
+            r = urllib.request.Request(base + path, data=data, method=method)
+            r.add_header("Authorization", auth)
+            if data is not None:
+                r.add_header("Content-Type", ctype)
+            with urllib.request.urlopen(r, timeout=60) as resp:
+                return json.loads(resp.read() or b"null")
+        return req
+
+    cmd = sys.argv[1]
+    if cmd == "dump":
+        # dump BASE USER PASSWORD: mailboxes, messages by Message-ID, Sieve scripts.
+        req = client(*sys.argv[2:5])
+        s = req("GET", "/jmap/session")
+        acc = s["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+        def jmap(calls, using=("urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail")):
+            return req("POST", "/jmap/", {"using": list(using), "methodCalls": calls})["methodResponses"]
+        boxes = jmap([["Mailbox/get", {"accountId": acc, "properties": ["name", "parentId", "role"]}, "0"]])[0][1]["list"]
+        byid = {b["id"]: b for b in boxes}
+        def full(b):
+            return (full(byid[b["parentId"]]) + "/" if b.get("parentId") else "") + b["name"]
+        names = {b["id"]: full(b) for b in boxes}
+        res = jmap([["Email/query", {"accountId": acc, "limit": 1000}, "q"],
+                    ["Email/get", {"accountId": acc, "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
+                                   "properties": ["messageId", "mailboxIds", "keywords", "receivedAt"]}, "g"]])
+        emails = {}
+        for e in res[1][1]["list"]:
+            emails[(e["messageId"] or ["?"])[0]] = {
+                "mailboxes": sorted(names[m] for m in e["mailboxIds"]),
+                "keywords": sorted(k for k in e["keywords"]),
+                "receivedAt": e["receivedAt"],
+            }
+        sieve = jmap([["SieveScript/get", {"accountId": acc}, "0"]],
+                     using=("urn:ietf:params:jmap:core", "urn:ietf:params:jmap:sieve"))[0][1]["list"]
+        print(json.dumps({
+            "mailboxes": sorted(names.values()),
+            "emails": emails,
+            "sieve": sorted((x["name"], bool(x.get("isActive"))) for x in sieve),
+        }, ensure_ascii=False, sort_keys=True))
+    elif cmd == "flag":
+        # flag BASE USER PASSWORD MESSAGE-ID KEYWORD
+        req = client(*sys.argv[2:5])
+        acc = req("GET", "/jmap/session")["primaryAccounts"]["urn:ietf:params:jmap:mail"]
+        using = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"]
+        # By Message-ID in Python: a header filter depends on the search index (async).
+        q = req("POST", "/jmap/", {"using": using, "methodCalls": [
+            ["Email/query", {"accountId": acc, "limit": 1000}, "q"],
+            ["Email/get", {"accountId": acc, "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
+                           "properties": ["messageId"]}, "g"]]})
+        ids = [e["id"] for e in q["methodResponses"][1][1]["list"] if sys.argv[5] in (e["messageId"] or [])]
+        assert len(ids) == 1, ids
+        r = req("POST", "/jmap/", {"using": using, "methodCalls": [
+            ["Email/set", {"accountId": acc, "update": {ids[0]: {f"keywords/{sys.argv[6]}": True}}}, "0"]]})
+        assert ids[0] in r["methodResponses"][0][1]["updated"], r
+    elif cmd == "send":
+        # send HOST RCPT SUBJECT: a message from outside on port 25.
+        host, rcpt, subject = sys.argv[2:5]
+        s = smtplib.SMTP(host, 25, local_hostname="sender.example.com", timeout=60)
+        s.sendmail("sender@example.com", [rcpt],
+                   (f"From: Sender <sender@example.com>\r\nTo: <{rcpt}>\r\nSubject: {subject}\r\n"
+                    f"Message-ID: <{subject}@example.com>\r\nDate: Thu, 10 Dec 2026 12:00:00 +0000\r\n"
+                    f"\r\nHello {subject}\r\n").encode())
+        s.quit()
+        print("accepted")
+  '';
+
+  common = { lib, ... }: {
+    imports = [
+      ../hosts/common
+      inputs.sops-nix.nixosModules.sops
+      ../containers/mail
+    ];
+    virtualisation.memorySize = 2048;
+    virtualisation.diskSize = 4096;
+    environment.systemPackages = [ helper pkgs.curl pkgs.jq pkgs.stalwart-vandelay ];
+    networking.hosts."127.0.0.1" = [ "mail.oriom.dev" ];
+    services.oriom-mail = {
+      enable = true;
+      directInbound = true;
+      imap.enable = true;
+      certificate = { cert = "${fixture}/tls-cert.pem"; key = "${fixture}/tls-key.pem"; };
+      caddyLocalCerts = true;
+    };
+    system.activationScripts.mailTestAgeKey.text =
+      "install -D -m 0400 ${fixture}/key.txt /var/lib/sops-test/key.txt";
+    system.activationScripts.setupSecrets.deps = [ "mailTestAgeKey" ];
+    sops.age.keyFile = "/var/lib/sops-test/key.txt";
+    sops.age.sshKeyPaths = [ ];
+    sops.gnupg.sshKeyPaths = [ ];
+    sops.secrets = lib.genAttrs [ "mail-admin-secret" "mail-recovery-admin" "mail-dkim-ed25519" ]
+      (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
+    # The test network has no DNS.
+    networking.firewall.allowedTCPPorts = [ 8190 ];
+  };
+in
+pkgs.testers.runNixOSTest {
+  name = "mail-migrate";
+
+  nodes.old = { lib, ... }: {
+    imports = [ common ];
+    services.oriom-mail.secrets = [ "mail-admin-secret" "mail-dkim-ed25519" ];
+    services.stalwart.settings = {
+      # Test only: JMAP for the other VM (vandelay on `new`), and no DNS lookups.
+      server.listener.migrate = { bind = [ "[::]:8190" ]; protocol = "http"; };
+      config.local-keys = [ "server.listener.migrate.*" ];
+      resolver = { type = "custom"; custom = [ "udp://127.0.0.1:53" ]; timeout = "1s"; attempts = 1; };
+      auth.spf.verify.ehlo = "disable";
+      auth.spf.verify.mail-from = "disable";
+      auth.dkim.verify = "disable";
+      auth.arc.verify = "disable";
+      auth.dmarc.verify = "disable";
+      auth.iprev.verify = "disable";
+    };
+  };
+
+  nodes.new = { lib, ... }: {
+    imports = [ common ];
+    services.oriom-mail = {
+      version = "1";
+      secrets = [ "mail-recovery-admin" "mail-dkim-ed25519" ];
+      v1.catchAllAddress = "owner@oriom.dev";
+      v1.extraPlan = [
+        {
+          "@type" = "update";
+          object = "SenderAuth";
+          value = lib.genAttrs [ "arcVerify" "dkimVerify" "dmarcVerify" "reverseIpVerify" "spfEhloVerify" "spfFromVerify" ]
+            (_: { "else" = "disable"; match = { }; });
+        }
+        {
+          "@type" = "update";
+          object = "DnsResolver";
+          value = {
+            "@type" = "Custom";
+            servers = { "0" = { address = "127.0.0.1"; port = 53; protocol = "udp"; }; };
+            timeout = 1000;
+            attempts = 1;
+          };
+        }
+      ];
+    };
+  };
+
+  testScript = ''
+    import json, time
+
+    OLD = "http://old:8190"
+    NEW = "http://127.0.0.1:8180"
+
+    def dump(machine, base, user, password):
+        return json.loads(machine.succeed(f"mig dump {base} {user} '{password}'"))
+
+    def send(machine, rcpt, subject):
+        time.sleep(0.4)
+        assert machine.succeed(f"mig send 127.0.0.1 {rcpt} {subject}").strip() == "accepted"
+
+    start_all()
+    old.wait_for_unit("stalwart.service")
+    old.wait_for_open_port(8190)
+    new.wait_for_unit("stalwart.service", timeout=600)
+    new.wait_for_unit("stalwart-provision.service", timeout=300)
+
+    with subtest("0.15: an account with categories, mail and flags"):
+        admin = "-u admin:test-admin-password -H 'Content-Type: application/json'"
+        old.succeed(f"curl -sf {admin} -d '{{\"type\":\"domain\",\"name\":\"oriom.dev\"}}' http://127.0.0.1:8180/api/principal")
+        old.succeed(f"curl -sf {admin} -d '" + json.dumps({
+            "type": "individual", "name": "owner", "secrets": ["${ownerPassword}"],
+            "emails": ["owner@oriom.dev", "@oriom.dev"], "roles": ["user"]}) + "' http://127.0.0.1:8180/api/principal")
+        old.succeed("printf '${ownerPassword}\n' | ${pkgs.python3.interpreter} ${../lib/mail/jmap-setup.py} owner shop bank")
+        send(old, "shop.amazon@oriom.dev", "m-registered")
+        send(old, "bank.x@oriom.dev", "m-bank")
+        send(old, "promo.x@oriom.dev", "m-unregistered")
+        send(old, "weird_addr@oriom.dev", "m-nocategory")
+        old.wait_until_succeeds("mig dump http://127.0.0.1:8180 owner '${ownerPassword}' | jq -e '.emails | length == 4'", timeout=60)
+        old.succeed("mig flag http://127.0.0.1:8180 owner '${ownerPassword}' m-registered@example.com '$seen'")
+        old.succeed("mig flag http://127.0.0.1:8180 owner '${ownerPassword}' m-bank@example.com '$flagged'")
+        before = dump(old, "http://127.0.0.1:8180", "owner", "${ownerPassword}")
+        print(json.dumps(before, indent=1, ensure_ascii=False))
+        assert ("oriom", True) in [tuple(x) for x in before["sieve"]], before["sieve"]
+
+    with subtest("1.x: the account, then vandelay import (0.15) and export (1.x)"):
+        dom = json.loads(new.succeed(
+            "STALWART_URL=http://127.0.0.1:8180 STALWART_USER=admin STALWART_PASSWORD=test-recovery-password "
+            "stalwart-cli --no-color query Domain --json").splitlines()[0])
+        new.succeed(
+            "STALWART_URL=http://127.0.0.1:8180 STALWART_USER=admin STALWART_PASSWORD=test-recovery-password "
+            "stalwart-cli --no-color create Account/User --json '" + json.dumps({
+                "name": "owner", "domainId": dom["id"],
+                "credentials": {"0": {"@type": "Password", "secret": "${ownerPassword}"}}}) + "'")
+        out = new.succeed(f"VANDELAY_PASSWORD='${ownerPassword}' vandelay --color never import jmap --url {OLD} "
+                          "--auth-basic owner --account-name owner /tmp/archive.sqlite 2>&1")
+        print(out)
+        out = new.succeed(f"VANDELAY_PASSWORD='${ownerPassword}' vandelay --color never export --url {NEW} "
+                          "--auth-basic owner@oriom.dev --account-name owner@oriom.dev /tmp/archive.sqlite 2>&1")
+        print(out)
+        after = dump(new, NEW, "owner@oriom.dev", "${ownerPassword}")
+        print(json.dumps(after, indent=1, ensure_ascii=False))
+        assert after["mailboxes"] == before["mailboxes"], (after["mailboxes"], before["mailboxes"])
+        for mid, e in before["emails"].items():
+            assert mid in after["emails"], mid
+            assert after["emails"][mid]["mailboxes"] == e["mailboxes"], (mid, after["emails"][mid], e)
+            assert after["emails"][mid]["keywords"] == e["keywords"], (mid, after["emails"][mid], e)
+        assert [tuple(x) for x in after["sieve"]] == [tuple(x) for x in before["sieve"]], (after["sieve"], before["sieve"])
+
+    with subtest("1.x files new mail with the moved script"):
+        send(new, "shop.new@oriom.dev", "m-after")
+        new.wait_until_succeeds(f"mig dump {NEW} owner@oriom.dev '${ownerPassword}' | jq -e '.emails[\"m-after@example.com\"]'", timeout=60)
+        got = dump(new, NEW, "owner@oriom.dev", "${ownerPassword}")["emails"]["m-after@example.com"]
+        assert got["mailboxes"] == ["Categories/shop", "Inbox"], got
+
+    with subtest("catch-up: --update-keywords brings later flags and mail"):
+        send(old, "promo.y@oriom.dev", "m-late")
+        old.wait_until_succeeds("mig dump http://127.0.0.1:8180 owner '${ownerPassword}' | jq -e '.emails[\"m-late@example.com\"]'", timeout=60)
+        old.succeed("mig flag http://127.0.0.1:8180 owner '${ownerPassword}' m-unregistered@example.com '$seen'")
+        new.succeed(f"VANDELAY_PASSWORD='${ownerPassword}' vandelay --color never import jmap --url {OLD} "
+                    "--auth-basic owner --account-name owner /tmp/archive.sqlite 2>&1")
+        out = new.succeed(f"VANDELAY_PASSWORD='${ownerPassword}' vandelay --color never export --update-keywords --url {NEW} "
+                          "--auth-basic owner@oriom.dev --account-name owner@oriom.dev /tmp/archive.sqlite 2>&1")
+        print(out)
+        got = dump(new, NEW, "owner@oriom.dev", "${ownerPassword}")["emails"]
+        assert got["m-late@example.com"]["mailboxes"] == ["Unregistered/promo"], got
+        assert "$seen" in got["m-unregistered@example.com"]["keywords"], got
+        # Nothing doubled, and mail received only by 1.x is kept.
+        assert len(got) == 6, sorted(got)
+
+    with subtest("back to 0.15: the 1.x account into a fresh 0.15 account"):
+        old.succeed(f"curl -sf {admin} -d '" + json.dumps({
+            "type": "individual", "name": "back", "secrets": ["${ownerPassword}"],
+            "emails": ["back@oriom.dev"], "roles": ["user"]}) + "' http://127.0.0.1:8180/api/principal")
+        new.succeed(f"VANDELAY_PASSWORD='${ownerPassword}' vandelay --color never import jmap --url {NEW} "
+                    "--auth-basic owner@oriom.dev --account-name owner@oriom.dev /tmp/back.sqlite 2>&1")
+        out = new.succeed(f"VANDELAY_PASSWORD='${ownerPassword}' vandelay --color never export --url {OLD} "
+                          "--auth-basic back --account-name back /tmp/back.sqlite 2>&1")
+        print(out)
+        src = dump(new, NEW, "owner@oriom.dev", "${ownerPassword}")
+        dst = dump(old, "http://127.0.0.1:8180", "back", "${ownerPassword}")
+        assert dst["mailboxes"] == src["mailboxes"], (dst["mailboxes"], src["mailboxes"])
+        for mid, e in src["emails"].items():
+            assert dst["emails"].get(mid, {}).get("mailboxes") == e["mailboxes"], (mid, dst["emails"].get(mid), e)
+            assert dst["emails"][mid]["keywords"] == e["keywords"], (mid, dst["emails"][mid], e)
+        print("SIEVE back:", dst["sieve"])
+  '';
+}

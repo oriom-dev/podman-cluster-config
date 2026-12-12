@@ -193,6 +193,27 @@
           pkgs = nixpkgs.legacyPackages.${hostSystem};
           inherit (nixpkgs) lib;
         };
+        # containers/mail with Stalwart 1.x (version = "1"): first start, the plan,
+        # Sieve, SMTP, IMAP, certificate renewal, export (1 QEMU VM; needs KVM).
+        mail1 = import ./tests/mail1.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+          inherit inputs;
+        };
+        # Stalwart 1.x with Kanidm as its directory: bearer tokens, app passwords,
+        # the recovery administrator (1 QEMU VM; needs KVM).
+        mail-oidc = import ./tests/mail-oidc.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+          inherit inputs;
+        };
+        # 0.15 -> 1.x with vandelay, a catch-up copy, and 1.x -> 0.15 (2 QEMU VMs;
+        # needs KVM).
+        mail-migrate = import ./tests/mail-migrate.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+          inherit inputs;
+        };
         # containers/kanidm behind Caddy: OIDC discovery, authorization code with
         # PKCE, service-account API tokens, online backup (1 QEMU VM; needs KVM).
         kanidm = import ./tests/kanidm.nix {

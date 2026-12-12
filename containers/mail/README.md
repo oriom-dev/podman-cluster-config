@@ -486,3 +486,107 @@ oriom-gmail-import --account <login> --undo --yes    # delete
   greylisting and `junkRetention` from those counts.
 - Webadmin: confirm the menu name of the incoming reports after the first real DMARC
   report (the webadmin is downloaded at start; the VM test checks the API only).
+
+## Stalwart 1.x (`version = "1"`, not on production yet)
+
+`kagoya-vps` stays on 0.15 (`version = "0.15"`, the default). `version = "1"` runs
+Stalwart 1.x (nixpkgs `stalwart_1`) from `v1.nix`, our own module until the nixpkgs
+module for 1.x is merged; then `v1.nix` moves to it. Plan:
+`reports/stalwart-1x-migration-2026-12-12.md` of the cluster manager.
+
+How it is configured: 1.x keeps its settings in the database, not in a file.
+`config.json` names only the store (RocksDB in `/var/lib/stalwart-v1`, a new directory:
+`/var/lib/stalwart` of 0.15 is not touched). Everything else is a plan
+(`services.oriom-mail.v1.plan`, NDJSON, built from the options) that
+`stalwart-provision.service` applies with `stalwart-cli apply` after every start, then
+reloads the settings. The first start of an empty database runs Stalwart in recovery
+mode on `127.0.0.1:<httpPort>` to apply the plan before any public port opens. The
+same listeners, limits, DKIM, routes, throttles, spam settings and Sieve scripts as
+0.15; settings made by hand in the webadmin that the plan also sets are overwritten at
+the next start.
+
+| Secret / option | |
+|---|---|
+| `mail-recovery-admin` (secret, new) | the plain password of the recovery administrator `admin` (`STALWART_RECOVERY_ADMIN`; `stalwart-provision` logs in with it). Required for `version = "1"`; `mail-admin-secret` is not used. A long random string: `openssl rand -base64 33`. It bypasses TOTP, so it stays in sops only |
+| `version` | `"0.15"` (default) or `"1"` |
+| `v1.catchAllAddress` | the catch-all of `oriom.dev` (1.x has no `@oriom.dev` alias): the owner's account address, e.g. `"owner@oriom.dev"` |
+| `v1.oidc.enable`, `issuerUrl`, `audiences` | Kanidm as the directory (below). Off: accounts in Stalwart's own directory, as 0.15 |
+| `v1.maxAppPasswords` | `10` |
+| `v1.refreshTokenExpiry` | `"1d"` |
+
+### Kanidm as the directory (owner)
+
+With `v1.oidc.enable`, logins with a Kanidm access token (Bearer) open JMAP; the
+Kanidm password itself never works for Basic, IMAP or SMTP. Mail clients use app
+passwords made in the 1.x account (JMAP `x:AppPassword` or the webui). The recovery
+administrator stays the way in when Kanidm is down.
+
+1. In Kanidm: `kanidm system oauth2 create-public oriom-mail 'Mail' https://mail.oriom.dev`,
+   `add-redirect-url`, `update-scope-map oriom-mail <group> openid email profile` and
+   `prefer-short-username oriom-mail` (the login becomes `<name>@oriom.dev`). Kanidm
+   accepts `urn:ietf:params:oauth:scope:mail` in a scope map; with
+   `unscopedTokens = "interoperable"` (default) it is not needed.
+2. Set `v1.oidc.issuerUrl = "https://auth.oriom.dev/oauth2/openid/oriom-mail"` and
+   `audiences = [ "oriom-mail" ]`.
+3. Stalwart reads the provider's metadata only when it starts or reloads (30 seconds of
+   retries). If the client did not exist or Kanidm was down then, Bearer logins get
+   HTTP 500 ("Store not configured") until `systemctl restart stalwart-provision`.
+
+### Moving 0.15 → 1.x (path B: a new 1.x, mail copied with vandelay)
+
+What is lost: app passwords and TOTP (made again in 1.x), IMAP UIDs (mail clients
+download everything again), the queue (let it empty first). What is copied: mailboxes,
+messages, keywords (`$seen`, `$flagged`, `$cat_*`) and Sieve scripts.
+
+0.15 and 1.x cannot both listen on 25, so the mail is copied after the switch, from
+the export taken at the switch:
+
+1. Wait for an empty queue. `systemctl start stalwart-export` (0.15 stops for about a
+   second; the dump is in `/var/lib/stalwart-export/data`), then deploy `version = "1"`
+   at once. 1.x receives from then on; senders retry during the deploy.
+2. Create the account as the recovery administrator: `stalwart-cli create Account/User
+   --json '{"name":"owner","domainId":"<id from query Domain>","aliases":{...},"credentials":{...}}'`.
+   Aliases (`{"0":{"name":"me","domainId":"<id>","enable":true}}`): every address that
+   the account's sending identities use. On 0.15 the catch-all made them the account's;
+   1.x refuses to copy an identity whose address the account does not have.
+3. Load the dump into a 0.15 that listens on `127.0.0.1` only (`stalwart --import`
+   into a scratch directory, a config with an HTTP listener and a master user), then
+   `vandelay import jmap --url <that 0.15> --auth-basic 'owner%master' --account-name
+   owner a.sqlite` and `vandelay export --url <1.x> --auth-basic owner@oriom.dev
+   --account-name owner@oriom.dev a.sqlite` (`VANDELAY_PASSWORD` in the environment;
+   nixpkgs `stalwart-vandelay`). Mail received by 1.x meanwhile is kept.
+4. Run again with `export --update-keywords` if the copy is repeated: only new mail and
+   changed flags are added; nothing is doubled.
+5. Make TOTP and app passwords again; re-add the accounts in mail clients. Delete the
+   scratch 0.15 and the archive.
+
+Rollback: set `version = "0.15"` and deploy; `/var/lib/stalwart` is as it was at the
+switch. Mail received by 1.x meanwhile is copied back the same way (import from 1.x,
+export into 0.15); `tests/mail-migrate.nix` checks both directions.
+
+### Differences found
+
+- The catch-all and sub-addresses rewrite the envelope recipient to the account address
+  before DATA. The category comes from the `X-Original-To` header that Stalwart adds at
+  delivery (`sieve/v1/`): the ingest script removes copies sent by others; the
+  account's script reads the first one. Two `oriom.dev` recipients in one message: the
+  first one's category (0.15: none).
+- `include :global` works in 1.x (the global script is a `SieveUserScript`).
+- Submission (465) and IMAP: authentication is required by default on ports other
+  than 25.
+- A certificate renewal restarts Stalwart as before (systemd credentials); the plan
+  updates the `Certificate` object from the files on every start.
+- Behind Caddy, a request whose `X-Forwarded-For` is a loopback address (a client on
+  the VPS itself through `127.0.0.1`) gets HTTP 400 ("Invalid forwarding header").
+  Clients from outside are not affected; checks on the VPS use its public address.
+- The default listeners of 1.x (8080, 443, 4190, POP3) are not opened: the plan
+  replaces them.
+
+Rehearsal (2026-12-13, the production export of 2026-12-12, offline in WSL): export
+about 1.3 s of downtime on the VPS; the dump loaded into a local 0.15 in 1.5 s; 1.x
+first start with its plan 6–8 s; vandelay 1.6–2.6 s per account to read and 0.2–1.4 s
+to write, at most 21 MB RSS; a second run (catch-up) under 0.5 s. The same number of
+messages, mailboxes and mailbox entries on both sides. Stalwart peak RSS 109 MB (0.15)
+and 158 MB (1.x).
+
+Tests: `nix build .#vmTests.mail1 -L`, `.#vmTests.mail-oidc`, `.#vmTests.mail-migrate`.
