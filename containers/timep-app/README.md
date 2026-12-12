@@ -49,7 +49,9 @@ start: the app answers 503 on 8081 and the collector keeps statistics in its out
 
    Anything else (e.g. 127.0.0.1 or the container's own address): do not publish; set
    `services.timep-app.trustedProxies` to the address seen and deploy again.
-2. After the owner's OK: a DNS-only A/AAAA record `timep.oriom.dev` -> kagoya-vps.
+2. After the owner's OK: a DNS-only CNAME `timep.oriom.dev` -> `oriom.dev` (it then
+   follows oriom.dev's A and AAAA). Check both before deploying:
+   `dig +short A timep.oriom.dev` and `dig +short AAAA timep.oriom.dev`.
 3. `services.timep-app.public = true;` and deploy. Caddy gets the certificate by ACME.
    Run step 1 once more with a request through Caddy
    (`curl -s https://timep.oriom.dev/health`) and the same `ss`.

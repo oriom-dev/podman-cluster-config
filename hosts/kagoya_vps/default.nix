@@ -43,11 +43,11 @@ in
   # timep data collector: outbound HTTPS only, nothing published. List secrets in
   # services.timep-ingest.secrets once their values are in its secrets.yaml.
   services.timep-ingest.enable = true;
-  # timep web app on 127.0.0.1:3030, with the collector on its `timep` network. Set
-  # public = true only after the owner's OK and the timep.oriom.dev DNS record; list
+  # timep web app on 127.0.0.1:3030, with the collector on its `timep` network,
+  # published at https://timep.oriom.dev (CNAME to oriom.dev) by Caddy. List
   # services.timep-app.secrets = [ "timep-internal-key" ] once it is in its secrets.yaml.
   services.timep-app.enable = true;
-  services.timep-app.public = false;
+  services.timep-app.public = true;
   # Mail (Stalwart), stage 2: receives oriom.dev directly once its MX points to
   # mail.oriom.dev (owner's decision, 2026-12-11; README). Opens 25 and 465 (owner's
   # OK, 2026-12-11).
