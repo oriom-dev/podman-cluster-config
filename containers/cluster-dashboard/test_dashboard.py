@@ -137,5 +137,13 @@ class DashboardRates(unittest.TestCase):
         self.assertEqual(view["restarts_1h"], 1)
 
 
+class DashboardIcons(unittest.TestCase):
+    def test_icons_exist_and_are_linked_from_the_page(self):
+        page = server.STATIC.read_text()
+        for path in server.ICONS:
+            self.assertTrue(server.STATIC.with_name(path[1:]).is_file(), path)
+            self.assertIn(f'"{path}"', page)
+
+
 if __name__ == "__main__":
     unittest.main()

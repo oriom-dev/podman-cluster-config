@@ -5,7 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#050505">
-<title>Cluster monitor</title>
+<title>Kytos · Cluster monitor</title>
+<link rel="icon" type="image/svg+xml" href="/kytos-icon.svg">
+<link rel="icon" type="image/png" sizes="256x256" href="/kytos-icon-256.png">
+<link rel="apple-touch-icon" href="/kytos-icon-512.png">
 <style>
 :root {
   --bg: #050505;
@@ -52,8 +55,9 @@ main { max-width: 1480px; margin: 0 auto; padding: 0 16px 32px; }
   border-bottom: 1px solid var(--line-hi);
 }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .28em; color: var(--amber); font-size: 15px; }
-.hex { width: 18px; height: 20px; background: var(--amber); clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); }
+.brand .logo { width: 24px; height: 24px; flex: none; display: block; border: 1px solid var(--line-hi); border-radius: 3px; }
 .brand .sl { color: var(--amber-dim); letter-spacing: 0; }
+.brand .sub { color: var(--amber-dim); font-weight: 600; font-size: 12px; letter-spacing: .24em; }
 .code { font-weight: 700; letter-spacing: .2em; padding: 2px 10px; border: 1px solid currentColor; }
 .code.ok { color: var(--ok); }
 .code.warn { color: var(--warn); }
@@ -205,7 +209,7 @@ td .dim, .dim { color: var(--muted); }
 <body>
 <main>
   <header class="bar">
-    <div class="brand"><span class="hex"></span>CLUSTER<span class="sl">//</span>MONITOR</div>
+    <div class="brand"><img class="logo" src="/kytos-icon.svg" alt="" width="24" height="24"><span class="name">KYTOS</span><span class="sl">//</span><span class="sub">CLUSTER MONITOR</span></div>
     <span class="code idle" id="code"><span class="blink"></span>INIT</span>
     <span class="spacer"></span>
     <span class="clock" id="clock"></span>

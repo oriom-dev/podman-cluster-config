@@ -25,6 +25,12 @@ LISTEN = os.environ.get("DASHBOARD_LISTEN", "0.0.0.0:8080")
 INTERVAL = float(os.environ.get("DASHBOARD_INTERVAL", "10"))
 HISTORY = int(os.environ.get("DASHBOARD_HISTORY", "360"))
 STATIC = Path(__file__).with_name("index.html")
+# Kytos icon (favicon, apple-touch-icon and the header logo), served same-origin.
+ICONS = {
+    "/kytos-icon.svg": "image/svg+xml",
+    "/kytos-icon-256.png": "image/png",
+    "/kytos-icon-512.png": "image/png",
+}
 
 
 class UnixHTTPConnection(http.client.HTTPConnection):
@@ -235,7 +241,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
     server_version = "cluster-dashboard"
 
     def send_body(self, body: bytes, content_type: str, cache: str = "no-store") -> None:
-        if "gzip" in self.headers.get("Accept-Encoding", "") and len(body) > 1024:
+        if ("gzip" in self.headers.get("Accept-Encoding", "") and len(body) > 1024
+                and content_type != "image/png"):
             body = gzip.compress(body, 6)
             encoding = "gzip"
         else:
@@ -260,6 +267,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/":
             self.send_body(STATIC.read_bytes(), "text/html; charset=utf-8")
+        elif path in ICONS:
+            self.send_body(STATIC.with_name(path[1:]).read_bytes(), ICONS[path], "public, max-age=86400")
+        elif path == "/favicon.ico":
+            self.send_response(301)
+            self.send_header("Location", "/kytos-icon-256.png")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif path == "/api/state":
             self.send_body(STATE.json(), "application/json")
         elif path == "/healthz":
