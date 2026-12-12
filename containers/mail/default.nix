@@ -27,6 +27,25 @@ let
   cred = name: "%{file:${credDir}/${name}}%";
   has = name: builtins.elem name cfg.secrets;
   v015 = cfg.version == "0.15";
+  # nixpkgs' 0.15.5 with upstream's 0.16.0 fix of the HTTP auth cache (patches/).
+  stalwart015 = pkgs.stalwart.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./patches/auth-cache-expiry.patch ];
+  });
+
+  # oriom-mail-migrate (migrate.sh; README, "Stalwart 1.x").
+  migrateTool = pkgs.writeShellApplication {
+    name = "oriom-mail-migrate";
+    runtimeInputs = [ pkgs.stalwart-vandelay cfg.v1.cliPackage pkgs.jq pkgs.curl pkgs.coreutils pkgs.gnused pkgs.gnugrep ];
+    # Shellcheck: the heredoc's TOML expressions look like shell to it.
+    excludeShellChecks = [ "SC2016" ];
+    text = lib.replaceStrings
+      [ "@WORK@" "@DUMP@" "@SCRATCH_PORT@" "@HTTP_PORT@" "@DOMAIN@" "@RECOVERY_SECRET@" "@S015@" ]
+      [ "/var/lib/oriom-mail-migrate" "/var/lib/stalwart-export/data" "18180"
+        (toString cfg.httpPort) domain
+        (if builtins.elem "mail-recovery-admin" cfg.secrets then sopsPath "mail-recovery-admin" else "/nonexistent/mail-recovery-admin")
+        "${stalwart015}/bin/stalwart" ]
+      (builtins.readFile ./migrate.sh);
+  };
   sopsPath = name: config.sops.secrets.${name}.path;
 
   certFiles =
@@ -301,6 +320,17 @@ in
       '';
     };
 
+    migration.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Install `oriom-mail-migrate` (migrate.sh), vandelay and stalwart-cli: copies
+        the accounts of 0.15 into 1.x through archives in /var/lib/oriom-mail-migrate
+        (README, "Stalwart 1.x"). Run by hand; nothing runs by itself, and 0.15 is only
+        read (from stalwart-export's dump).
+      '';
+    };
+
     gmailImport.enable = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -475,6 +505,10 @@ in
           # Only the Authentication-Results header Stalwart writes (server.hostname)
           # is shown, never one the sender added.
           authServId = hostname;
+        } // lib.optionalAttrs (!v015) {
+          # 1.x has no /api/oauth: Stalwart's own sign-in page (/login, authorization
+          # code with PKCE). Without it the webmail uses its password form (0.15).
+          signIn = "authorize";
         };
         description = "Served as /config.json (read by the webmail at start).";
       };
@@ -514,9 +548,7 @@ in
         # nixpkgs' 0.15.5 with upstream's 0.16.0 fix of the HTTP auth cache: an
         # expired OAuth token was accepted from the cache (patches/, README). Built
         # from source.
-        package = pkgs.stalwart.overrideAttrs (old: {
-          patches = (old.patches or [ ]) ++ [ ./patches/auth-cache-expiry.patch ];
-        });
+        package = stalwart015;
         # The same as system.stateVersion on kagoya-vps: data in /var/lib/stalwart,
         # everything in RocksDB, logs to the journal.
         stateVersion = "26.05";
@@ -751,11 +783,11 @@ in
         };
       };
 
-      environment.systemPackages = lib.mkIf cfg.gmailImport.enable [
+      environment.systemPackages = lib.optional cfg.gmailImport.enable
         (pkgs.writeShellScriptBin "oriom-gmail-import" ''
           exec ${pkgs.python3}/bin/python3 ${../../lib/mail/gmail-import.py} "$@"
         '')
-      ];
+      ++ lib.optionals cfg.migration.enable [ migrateTool pkgs.stalwart-vandelay cfg.v1.cliPackage ];
 
       assertions = [ {
         assertion = cfg.gmailCopy.enable -> has "mail-copy-to";
@@ -897,9 +929,26 @@ in
           # of /api (management) and /auth stays closed.
           @signin {
             method POST
-            path ${if v015 then "/api/oauth /auth/token" else "/auth/token"}
+            path ${if v015 then "/api/oauth /auth/token" else "/api/auth /auth/token /auth/revoke"}
           }
           handle @signin {
+            reverse_proxy 127.0.0.1:${toString cfg.httpPort}
+          }
+        '' + lib.optionalString (cfg.webmail.enable && !v015) ''
+          # 1.x: Stalwart's sign-in page (password, TOTP, passkey, consent), its two
+          # assets, and the client description it shows. GET only.
+          @signinPage {
+            method GET
+            path /login /api/auth/client
+          }
+          @signinAssets {
+            method GET
+            path_regexp ^/ui-[0-9a-f]{12}\.(css|js)$
+          }
+          handle @signinPage {
+            reverse_proxy 127.0.0.1:${toString cfg.httpPort}
+          }
+          handle @signinAssets {
             reverse_proxy 127.0.0.1:${toString cfg.httpPort}
           }
         '' + ''

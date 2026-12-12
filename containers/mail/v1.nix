@@ -284,6 +284,21 @@ let
       };
     })
 
+  ] ++ lib.optionals cfg.webmail.enable [
+    # The webmail signs in with Stalwart's own authorization endpoint (/login, code +
+    # PKCE) and comes back to https://mail.oriom.dev/ (the webmail's root page passes
+    # ?code= on to the app). Public client: no secret. Mail, contacts and calendars;
+    # no management.
+    (upsert "OAuthClient" [ "clientId" ] {
+      webmail = {
+        clientId = cfg.webmail.settings.oauthClientId;
+        description = "oriom webmail";
+        redirectUris = set [ "https://${hostname}/" ];
+        scopes = set [ "mail" "contacts" "calendars" ];
+        grantTypes = set [ "authorizationCode" "refreshToken" ];
+      };
+    })
+  ] ++ [
     # Caches sized for a few accounts under the memory limit.
     (update "Cache" {
       messages = 64 * 1048576;

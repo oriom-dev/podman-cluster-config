@@ -168,6 +168,14 @@ pkgs.testers.runNixOSTest {
       caddyLocalCerts = true;
       sourceAddresses.ipv4 = "127.0.0.1";
       v1.catchAllAddress = "owner@oriom.dev";
+      # A stand-in for the webmail's files: the test checks the sign-in paths and
+      # Stalwart's OAuth client, not the app (its own repository tests that).
+      webmail.enable = true;
+      webmail.package = pkgs.runCommand "webmail-stub" { } ''
+        mkdir -p $out
+        echo stub > $out/index.html
+        echo missing > $out/404.html
+      '';
       # No Internet: sender checks off, DNS fails fast (test only).
       v1.extraPlan = [
         {
@@ -212,7 +220,7 @@ pkgs.testers.runNixOSTest {
   };
 
   testScript = { nodes, ... }: ''
-    import json, time
+    import json, re, time
 
     def cli(args):
         return mail.succeed(
@@ -317,6 +325,36 @@ pkgs.testers.runNixOSTest {
         for path in ["/api/schema", "/admin", "/account", "/api", "/healthz/live"]:
             code = mail.succeed(f"${caddyCurl} -o /dev/null -w '%{{http_code}}' -u admin:test-recovery-password https://mail.oriom.dev{path}").strip()
             assert code == "404", (path, code)
+
+    def signin(user, password, redirect="https://mail.oriom.dev/"):
+        ip = mail.succeed("ip -4 -o addr show dev eth1 | tr -s ' ' | cut -d' ' -f4 | cut -d/ -f1").strip()
+        out = mail.succeed(f"CONNECT_TO={ip} ${pkgs.python3.interpreter} ${./stalwart1-signin.py} "
+                           f"https://mail.oriom.dev oriom-webmail {redirect} {user} '{password}'")
+        return json.loads(out.strip().splitlines()[-1])
+
+    with subtest("webmail sign-in on 1.x: /login, code with PKCE, token (through Caddy)"):
+        cfg = json.loads(mail.succeed("${caddyCurl} https://mail.oriom.dev/config.json"))
+        assert cfg["signIn"] == "authorize", cfg
+        page = mail.succeed("${caddyCurl} --compressed https://mail.oriom.dev/login")
+        asset = re.search(r"/ui-[0-9a-f]{12}\.js", page)
+        assert asset, page[:300]
+        code = mail.succeed("${caddyCurl} -o /dev/null -w '%{http_code}' https://mail.oriom.dev" + asset.group(0)).strip()
+        assert code == "200", code
+        out = signin("owner@oriom.dev", "${ownerPassword}")
+        print(out)
+        assert out["login"] == "authenticated" and out["state_ok"] and out["redirect"] == "https://mail.oriom.dev/", out
+        assert out["token_status"] == 200 and out["refresh"] and out["username"] == "owner@oriom.dev", out
+        assert out["reuse_status"] in (400, 401), out
+        # Refresh with client_id works through Caddy; after /auth/revoke it does not.
+        assert out["refresh_status"] == 200 and out["refresh_access"], out
+        assert out["revoke_status"] == 200 and out["after_revoke_status"] in (400, 401), out
+        bad = signin("owner@oriom.dev", "wrong-password")
+        print(bad)
+        assert "token_status" not in bad, bad
+        # Another redirect URI is refused for this client.
+        other = signin("owner@oriom.dev", "${ownerPassword}", "https://evil.example/")
+        print(other)
+        assert "token_status" not in other, other
 
     def fingerprint():
         return mail.succeed("openssl s_client -connect 127.0.0.1:465 </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256").strip()

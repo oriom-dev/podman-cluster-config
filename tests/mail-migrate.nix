@@ -16,6 +16,10 @@
 { pkgs, lib, inputs, ... }:
 let
   ownerPassword = "Owner-Passw0rd-2026!";
+  # The account copied by oriom-mail-migrate: a password stored as a hash (as the
+  # webadmin stores it) and TOTP, as on production.
+  toolPassword = "Tool-Passw0rd-2026!";
+  toolTotp = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
 
   fixture = pkgs.runCommand "mail-migrate-fixture"
     { nativeBuildInputs = [ pkgs.age pkgs.sops pkgs.openssl ]; } ''
@@ -32,6 +36,8 @@ let
     openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=mail.oriom.dev \
       -addext subjectAltName=DNS:mail.oriom.dev \
       -keyout $out/tls-key.pem -out $out/tls-cert.pem 2> /dev/null
+    openssl passwd -6 '${toolPassword}' | tr -d '
+' > $out/tool-hash
   '';
 
   helper = pkgs.writeScriptBin "mig" ''
@@ -124,6 +130,11 @@ let
       imap.enable = true;
       certificate = { cert = "${fixture}/tls-cert.pem"; key = "${fixture}/tls-key.pem"; };
       caddyLocalCerts = true;
+      migration.enable = true;
+      # A stand-in for the webmail: with it, 1.x registers the webmail's OAuth client,
+      # which the sign-in check below uses.
+      webmail.enable = true;
+      webmail.package = pkgs.runCommand "webmail-stub" { } "mkdir -p $out; echo stub > $out/index.html; echo missing > $out/404.html";
     };
     system.activationScripts.mailTestAgeKey.text =
       "install -D -m 0400 ${fixture}/key.txt /var/lib/sops-test/key.txt";
@@ -134,7 +145,8 @@ let
     sops.secrets = lib.genAttrs [ "mail-admin-secret" "mail-recovery-admin" "mail-dkim-ed25519" ]
       (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
     # The test network has no DNS.
-    networking.firewall.allowedTCPPorts = [ 8190 ];
+    # 8099: the dump passed from old to new (test only).
+    networking.firewall.allowedTCPPorts = [ 8190 8099 ];
   };
 in
 pkgs.testers.runNixOSTest {
@@ -146,7 +158,9 @@ pkgs.testers.runNixOSTest {
     services.stalwart.settings = {
       # Test only: JMAP for the other VM (vandelay on `new`), and no DNS lookups.
       server.listener.migrate = { bind = [ "[::]:8190" ]; protocol = "http"; };
-      config.local-keys = [ "server.listener.migrate.*" ];
+      config.local-keys = [ "server.listener.migrate.*" "authentication.master.*" ];
+      # Test only: to read an account that has TOTP (tool%master).
+      authentication.master = { user = "master"; secret = "test-master"; };
       # vandelay follows the URLs of the JMAP session: this listener's own.
       http.url = lib.mkForce [
         { "if" = "listener == 'migrate'"; "then" = "'http://old:8190'"; }
@@ -297,5 +311,52 @@ pkgs.testers.runNixOSTest {
             assert dst["emails"].get(mid, {}).get("mailboxes") == e["mailboxes"], (mid, dst["emails"].get(mid), e)
             assert dst["emails"][mid]["keywords"] == e["keywords"], (mid, dst["emails"][mid], e)
         print("SIEVE back:", dst["sieve"])
+
+    with subtest("oriom-mail-migrate: dump -> archive (stage 3) -> accounts and export into 1.x (stage 4)"):
+        admin = "-u admin:test-admin-password -H 'Content-Type: application/json'"
+        tool_hash = open("${fixture}/tool-hash").read().strip()
+        old.succeed(f"curl -sf {admin} -d '" + json.dumps({
+            "type": "individual", "name": "tool",
+            "secrets": [tool_hash, "otpauth://totp/oriom:tool@oriom.dev?secret=${toolTotp}&issuer=oriom"],
+            "emails": ["tool@oriom.dev", "toolme@oriom.dev"], "roles": ["user"]}) + "' http://127.0.0.1:8180/api/principal")
+        send(old, "tool@oriom.dev", "t-one")
+        send(old, "toolme@oriom.dev", "t-two")
+        old.wait_until_succeeds("mig dump http://127.0.0.1:8180 'tool%master' test-master | jq -e '.emails | length == 2'", timeout=60)
+        # Stage 3 on the 0.15 host: from stalwart-export's dump, 0.15 itself only read.
+        old.succeed("systemctl start stalwart-export.service")
+        out = old.succeed("oriom-mail-migrate archive 2>&1")
+        print(out)
+        assert "tool: archived" in out and "owner: archived" in out, out
+        old.succeed("systemctl is-active stalwart.service")
+        old.fail("ss -ltn | grep -q ':18180 '")
+        old.succeed("test ! -e /var/lib/oriom-mail-migrate/scratch")
+        print(old.succeed("oriom-mail-migrate inspect"))
+        # Stage 4 on the 1.x host, from the dump taken at the switch.
+        old.succeed("tar -C /var/lib/stalwart-export -czf /root/dump.tgz data")
+        old.succeed("cd /root && (${pkgs.python3.interpreter} -m http.server 8099 >/dev/null 2>&1 &)")
+        old.wait_for_open_port(8099)
+        new.succeed("mkdir -p /root/switch && curl -sf http://old:8099/dump.tgz | tar -C /root/switch -xz")
+        out = new.succeed("oriom-mail-migrate archive /root/switch/data 2>&1")
+        print(out)
+        out = new.succeed("oriom-mail-migrate accounts /root/switch/data 2>&1")
+        print(out)
+        assert "owner: already in 1.x" in out, out
+        assert "tool: created (1 aliases, password copied, TOTP copied)" in out, out
+        out = new.succeed("oriom-mail-migrate export 2>&1")
+        print(out)
+        assert "tool: 1.x emails 2" in out, out
+        # Again: nothing doubled.
+        out = new.succeed("oriom-mail-migrate export 2>&1")
+        assert "tool: 1.x emails 2" in out, out
+        # The copied password and TOTP: the webmail's sign-in asks for the code, then
+        # accepts it. Basic logins (IMAP, JMAP) are refused while TOTP is set.
+        r = json.loads(new.succeed("${pkgs.python3.interpreter} ${./stalwart1-signin.py} http://127.0.0.1:8180 oriom-webmail "
+                                   "https://mail.oriom.dev/ tool@oriom.dev '${toolPassword}' ${toolTotp}").strip().splitlines()[-1])
+        print(r)
+        assert r["first"] == "mfaRequired" and r["login"] == "authenticated" and r["username"] == "tool@oriom.dev", r
+        new.fail("curl -sf -u 'tool@oriom.dev:${toolPassword}' http://127.0.0.1:8180/jmap/session")
+        # The alias from 0.15 receives mail in 1.x.
+        send(new, "toolme@oriom.dev", "t-three")
+        new.wait_until_succeeds("oriom-mail-migrate check | grep -q 'tool: 1.x emails 3'", timeout=60)
   '';
 }

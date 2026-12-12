@@ -70,6 +70,10 @@ in
   # oriom-gmail-import for the one-time import of the mail Cloudflare forwarded to
   # Gmail (owner runs it; README "Import from Gmail").
   services.oriom-mail.gmailImport.enable = true;
+  # Stalwart 1.x, stage 3 (owner's OK, 2026-12-13): oriom-mail-migrate and vandelay, to
+  # archive the export dump ahead of the switch. Reads the dump only; 0.15 is untouched
+  # (README "Moving 0.15 → 1.x").
+  services.oriom-mail.migration.enable = true;
   services.oriom-mail.sourceAddresses = {
     ipv4 = publicIPv4;
     ipv6 = publicIPv6;

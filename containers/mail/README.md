@@ -329,9 +329,19 @@ keeps them for `reportAnalysis.retention` (default 30 days).
 |---|---|---|
 | `/`, `/<locale>/...`, `/_next/static/*`, `/config.json` | GET | the static files (`config.json` from `webmail.settings`) |
 | `/.well-known/jmap`, `/jmap`, `/jmap/*` | any | Stalwart (as before) |
-| `/api/oauth` | POST | Stalwart: password (+TOTP as `password$123456`) -> one-time code |
+| `/api/oauth` | POST | 0.15 only: password (+TOTP as `password$123456`) -> one-time code |
 | `/auth/token` | POST | Stalwart: code or refresh token -> access token |
-| other `/api/*`, `/auth/*`, any other method on the two above | | 404 |
+| `/login`, `/api/auth/client`, `/ui-<12 hex>.css`, `/ui-<12 hex>.js` | GET | 1.x only: Stalwart's sign-in page and what it loads |
+| `/api/auth`, `/auth/revoke` | POST | 1.x only: the sign-in page's form; logout |
+| other `/api/*`, `/auth/*`, any other method on the paths above | | 404 |
+
+`webmail.settings.signIn` follows `version`: `"password"` (0.15, the webmail's own
+form) or `"authorize"` (1.x: the webmail sends the browser to `/login`, code flow with
+PKCE, back to `https://mail.oriom.dev/`). It needs a webmail build that knows
+`signIn` (webmail branch `feat/stalwart-1x-signin`); an older build ignores it and
+keeps the password form, which 1.x does not answer. With `version = "1"`, `v1.nix`
+creates the OAuth client `webmail.settings.oauthClientId` (redirect URI
+`https://mail.oriom.dev/`, scopes mail, contacts, calendars).
 
 Headers: the CSP of the webmail README, HSTS, `nosniff`, `Referrer-Policy: no-referrer`,
 COOP and CORP `same-origin`, a `Permissions-Policy`, no `Server`; `/_next/static/*` is
@@ -535,39 +545,46 @@ administrator stays the way in when Kanidm is down.
 2. Set `v1.oidc.issuerUrl = "https://auth.oriom.dev/oauth2/openid/oriom-mail"` and
    `audiences = [ "oriom-mail" ]`. Kanidm has one issuer per client and Stalwart takes
    one, so the webmail signs in with this same client (`oauthClientId = "oriom-mail"`,
-   its callback added with `add-redirect-url`); its sign-in code (now Stalwart's own
-   OAuth, `/auth/token`) has to change to Kanidm's for that.
+   callback `https://mail.oriom.dev/session/callback`, a gateway on this host keeps
+   the refresh token behind a `__Host-` cookie; planned, see the webmail README).
 3. Stalwart reads the provider's metadata only when it starts or reloads (30 seconds of
    retries). If the client did not exist or Kanidm was down then, Bearer logins get
    HTTP 500 ("Store not configured") until `systemctl restart stalwart-provision`.
 
 ### Moving 0.15 → 1.x (path B: a new 1.x, mail copied with vandelay)
 
-What is lost: app passwords and TOTP (made again in 1.x), IMAP UIDs (mail clients
-download everything again), the queue (let it empty first). What is copied: mailboxes,
-messages, keywords (`$seen`, `$flagged`, `$cat_*`) and Sieve scripts.
+What is lost: app passwords (made again in 1.x), IMAP UIDs (mail clients download
+everything again), the queue (let it empty first). What is copied: the password (its
+hash), the TOTP secret, the addresses (as aliases), mailboxes, messages, keywords
+(`$seen`, `$flagged`, `$cat_*`), identities and Sieve scripts.
+
+`migration.enable = true` installs `oriom-mail-migrate` (and `stalwart-vandelay`,
+`stalwart-cli`). It never writes to the running 0.15: it reads the export dump
+(`/var/lib/stalwart-export/data`) into a throwaway 0.15 on `127.0.0.1:18180` (its own
+directory under `/var/lib/oriom-mail-migrate/scratch`, a random master password,
+removed when it ends), and keeps one archive per account in
+`/var/lib/oriom-mail-migrate/archive/<name>.sqlite` (root only).
+
+| Command (as root) | |
+|---|---|
+| `oriom-mail-migrate archive [DUMP]` | archive every account of the dump; prints the time per account and `vandelay inspect` |
+| `oriom-mail-migrate inspect` | counts in the archives |
+| `oriom-mail-migrate accounts [DUMP]` | 1.x: create each account that is missing, with its aliases, password hash and TOTP (as the recovery administrator) |
+| `oriom-mail-migrate export` | 1.x: copy the archives in (`--update-keywords`: a second run adds only what is new) |
+| `oriom-mail-migrate check` | counts in the archives and in 1.x |
 
 0.15 and 1.x cannot both listen on 25, so the mail is copied after the switch, from
 the export taken at the switch:
 
 1. Wait for an empty queue. `systemctl start stalwart-export` (0.15 stops for about a
-   second; the dump is in `/var/lib/stalwart-export/data`), then deploy `version = "1"`
-   at once. 1.x receives from then on; senders retry during the deploy.
-2. Create the account as the recovery administrator: `stalwart-cli create Account/User
-   --json '{"name":"owner","domainId":"<id from query Domain>","aliases":{...},"credentials":{...}}'`.
-   Aliases (`{"0":{"name":"me","domainId":"<id>","enable":true}}`): every address that
-   the account's sending identities use. On 0.15 the catch-all made them the account's;
-   1.x refuses to copy an identity whose address the account does not have.
-3. Load the dump into a 0.15 that listens on `127.0.0.1` only (`stalwart --import`
-   into a scratch directory, a config with an HTTP listener and a master user), then
-   `vandelay import jmap --url <that 0.15> --auth-basic 'owner%master' --account-name
-   owner a.sqlite` and `vandelay export --url <1.x> --auth-basic owner@oriom.dev
-   --account-name owner@oriom.dev a.sqlite` (`VANDELAY_PASSWORD` in the environment;
-   nixpkgs `stalwart-vandelay`). Mail received by 1.x meanwhile is kept.
-4. Run again with `export --update-keywords` if the copy is repeated: only new mail and
-   changed flags are added; nothing is doubled.
-5. Make TOTP and app passwords again; re-add the accounts in mail clients. Delete the
-   scratch 0.15 and the archive.
+   second), then deploy `version = "1"` at once. 1.x receives from then on; senders
+   retry during the deploy.
+2. `oriom-mail-migrate archive`, `accounts`, `export`, `check`. Aliases: every
+   address that the account's 0.15 addresses and sending identities use (on 0.15 the
+   catch-all made them the account's; 1.x refuses to copy an identity whose address
+   the account does not have).
+3. Make app passwords again; re-add the accounts in mail clients.
+4. A month later: delete `/var/lib/oriom-mail-migrate` and `/var/lib/stalwart`.
 
 Rollback: set `version = "0.15"` and deploy; `/var/lib/stalwart` is as it was at the
 switch. Mail received by 1.x meanwhile is copied back the same way (import from 1.x,
@@ -600,4 +617,6 @@ to write, at most 21 MB RSS; a second run (catch-up) under 0.5 s. The same numbe
 messages, mailboxes and mailbox entries on both sides. Stalwart peak RSS 109 MB (0.15)
 and 158 MB (1.x).
 
-Tests: `nix build .#vmTests.mail1 -L`, `.#vmTests.mail-oidc`, `.#vmTests.mail-migrate`.
+Tests: `nix build .#vmTests.mail1 -L` (with the webmail's sign-in through Caddy:
+`/login`, PKCE, refresh, revoke), `.#vmTests.mail-oidc`, `.#vmTests.mail-migrate`
+(`oriom-mail-migrate` from a dump to a new 1.x, password and TOTP included).
