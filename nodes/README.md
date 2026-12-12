@@ -1,0 +1,70 @@
+# Nodes built from the generic image
+
+First step of the node-autojoin design: build `home-desktop-next` on desktop-1 from
+a declarative, generic image, let it make its own keys, and register it through two
+owner gates. The pull-based deployment (design §5) does not exist yet; until it
+does, a registered node is deployed with `bin/node-deploy.sh` over the tailnet.
+
+| Path | What |
+|---|---|
+| `_base/node.nix` | The generic node: sshd on the tailnet only, tailscale, zram swap, operator with the admin keys |
+| `_base/default.nix` | `node.nix` + the Hyper-V VHDX (`nix build .#node-image-hyperv`) |
+| `_base/kvp.nix` | Reads the KVP items provision.ps1 sets (name, address, join key) |
+| `_base/identity.nix` | First boot: SSH host key, PQ age key (secrets holders), `bundle.json`, console fingerprint |
+| `_base/join.nix` | Joins Headscale as `tag:pending` with the one-time key from KVP |
+| `_base/data-disk.nix` | Blank data disk → btrfs `@data` at `/srv/data`, snapper snapshots |
+| `_base/admin-keys.nix` | Management keys |
+| `hyperv/provision.ps1` | Creates the VM (owner, administrator PowerShell) |
+| `home-desktop-next/` | The node's own configuration, deployed after registration |
+| `ssh_config.example` | SSH over the admin tailnet with the Windows agent |
+| `../lib/node-bundle.nix` | Fingerprint of a bundle; `nix flake check` re-checks `nodes/*/bundle.json` |
+| `../tests/node-identity.nix` | VM test of all of the above except Hyper-V itself |
+
+## Steps
+
+Owner gates are marked 🔑. Everything else is a script.
+
+1. Build the image and stage it off C: (WSL, `nix develop`):
+   `nix build .#node-image-hyperv` and copy `result/*.vhdx` to
+   `S:\HyperV\staging\node-image-hyperv.vhdx` (note `Get-FileHash` for `-ImageSha256`).
+2. 🔑 Administrator Windows PowerShell on desktop-1:
+   `provision.ps1 -VmName home-desktop-next -Ipv4 10.250.0.3 -ImagePath S:\HyperV\staging\node-image-hyperv.vhdx`.
+   The VM starts, receives its name and address through KVP, makes its keys and
+   shows `node home-desktop-next  registration fingerprint xxxx-…` on its console
+   (`vmconnect localhost home-desktop-next`). Write the fingerprint down.
+3. 🔑 Join key: `bin/node-preauth.sh tag:pending` (key to the clipboard), then
+   `provision.ps1 -VmName home-desktop-next -Action SetJoinKey` and paste. The node
+   joins as `tag:pending`. Then `-Action ClearJoinKey`.
+4. Management terminal: `bin/admin-tailnet.sh up` (the first time:
+   🔑 `bin/node-preauth.sh tag:admin --stdout | bin/admin-tailnet.sh up`), then
+   `bin/node-bundle.sh home-desktop-next <tailnet IP>`. It writes
+   `nodes/home-desktop-next/bundle.json` and prints the fingerprint, the
+   known_hosts line and the `.sops.yaml` key.
+5. Registration PR (a bot may open it): `bundle.json`, the known_hosts line in
+   `nodes/known_hosts`, the age recipient in `.sops.yaml` for
+   `containers/backup-receiver`, `sops updatekeys containers/backup-receiver/secrets.yaml`
+   (🔑 owner, needs the operator age key), and the node's address in `nodes/ssh_config`.
+   🔑 Merge after comparing the PR's fingerprint with the console.
+6. 🔑 On the VPS: `headscale nodes tag -i <id> -t tag:worker` (the reconciler of
+   design §2.4 does this later).
+7. `bin/node-deploy.sh home-desktop-next` from the merged main.
+
+## Management key
+
+The owner's `id_mldsa44_ed25519` is `ssh-mldsa44-ed25519@openssh.com`, the
+pre-standard name used by Win32-OpenSSH 10.4p1. OpenSSH 10.6p2 (this nixpkgs, sshd
+on the nodes and `ssh` in the devShell) only knows `ssh-mldsa44-ed25519` and refuses
+the key; OpenSSH 10.3p1 (WSL's global ssh) and Win32-OpenSSH 9.5p2 (System32) know
+no ML-DSA at all. Until the names agree, the nodes accept the `desktop1` Ed25519
+key; the key exchange is post-quantum anyway (mlkem768x25519). Options: a new key
+from `ssh-keygen -t mldsa44-ed25519` (OpenSSH ≥ 10.6, kept in WSL, not in the
+Windows agent), or waiting for Win32-OpenSSH to adopt the standard name.
+
+## Snapshots
+
+Routine: snapper on `/srv/data`, hourly, keeping 24 hourly, 7 daily and 4 weekly
+snapshots in `/srv/data/.snapshots` (same disk; not a backup). Restore a file with
+`cp /srv/data/.snapshots/<n>/snapshot/<path> …` or `snapper -c data undochange`.
+The root file system is ext4 (the Hyper-V image builder only makes ext4 with a
+partition table); NixOS generations cover the system, and keys are rebuilt, not
+restored. Before a risky change the owner takes a Hyper-V production checkpoint.

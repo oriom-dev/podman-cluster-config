@@ -2,3 +2,4 @@
 /.direnv/
 /hosts/*/ssh_config
 /hosts/*/ssh_known_hosts
+/nodes/ssh_config
