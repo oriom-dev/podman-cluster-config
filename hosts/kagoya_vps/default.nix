@@ -53,7 +53,7 @@ in
   # OK, 2026-12-11).
   services.oriom-mail.enable = true;
   services.oriom-mail.directInbound = true;
-  services.oriom-mail.secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" ];
+  services.oriom-mail.secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" "mail-recovery-admin" ];
   # No copy to the owner's Gmail (owner's decision, 2026-12-13): Gmail rate-limited the
   # copies as unsolicited (421 UnsolicitedRateLimitError). mail-copy-to may stay in
   # secrets.yaml and in the list above; set this to true to turn the copy back on.
@@ -74,6 +74,12 @@ in
   # archive the export dump ahead of the switch. Reads the dump only; 0.15 is untouched
   # (README "Moving 0.15 → 1.x").
   services.oriom-mail.migration.enable = true;
+  # Stalwart 1.x, stage 4 (the switch): 1.x keeps its data in /var/lib/stalwart-v1; the
+  # 0.15 data in /var/lib/stalwart stays for a rollback. The recovery administrator
+  # admin takes the hash in mail-recovery-admin. Unknown oriom.dev addresses go to
+  # oriom, the account that holds the mail on 0.15 (README "Moving 0.15 → 1.x").
+  services.oriom-mail.version = "1";
+  services.oriom-mail.v1.catchAllAddress = "oriom@oriom.dev";
   services.oriom-mail.sourceAddresses = {
     ipv4 = publicIPv4;
     ipv6 = publicIPv6;
