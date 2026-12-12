@@ -158,6 +158,13 @@
           inherit (nixpkgs) lib;
           inherit inputs;
         };
+        # containers/kanidm behind Caddy: OIDC discovery, authorization code with
+        # PKCE, service-account API tokens, online backup (1 QEMU VM; needs KVM).
+        kanidm = import ./tests/kanidm.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+          inherit inputs;
+        };
       };
 
       # `nix flake check` evaluates and builds every host system closure.
