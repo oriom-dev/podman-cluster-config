@@ -1,0 +1,17 @@
+HTTP authentication cache: use an entry only while it is still valid.
+
+0.15.5 compares the other way round, so a cached token or Basic login is
+trusted without a check once the cache entry has expired: an OAuth access
+token keeps working after its expiry. Upstream fixed it the same way in 0.16.0.
+
+--- a/crates/http/src/auth/authenticate.rs
++++ b/crates/http/src/auth/authenticate.rs
+@@ -34,7 +34,7 @@
+             // Check if the credentials are cached
+             if let Some(http_cache) = self.inner.cache.http_auth.get(token) {
+                 // Make sure the revision is still valid
+-                if http_cache.expires <= Instant::now() {
++                if http_cache.expires > Instant::now() {
+                     let access_token = self.get_access_token(http_cache.account_id).await?;
+                     if access_token.revision == http_cache.revision {
+                         // Enforce authenticated rate limit

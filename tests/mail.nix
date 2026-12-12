@@ -852,6 +852,43 @@ pkgs.testers.runNixOSTest {
         mail.wait_for_unit("stalwart.service")
         mail.wait_for_open_port(25)
 
+    with subtest("an expired access token is refused, also after it was cached"):
+        # patches/auth-cache-expiry.patch: unpatched 0.15.5 trusts a cached token
+        # once the cache entry has expired. Access tokens live 10s from here on
+        # (database setting; the deployment keeps the 1h default).
+        setting = json.dumps([{"type": "insert", "prefix": None,
+                               "values": [["oauth.expiry.token", "10s"]], "assert_empty": False}])
+        print(mail.succeed(f"curl -sSf -u admin:test-admin-password -H 'Content-Type: application/json' -d '{setting}' http://127.0.0.1:8180/api/settings"))
+        # /api/reload does not apply oauth.expiry; a restart does.
+        mail.succeed("systemctl restart stalwart.service")
+        mail.wait_for_unit("stalwart.service")
+        mail.wait_for_open_port(8180)
+        mail.wait_for_open_port(443)
+        tok = json.loads(mail.succeed("mailtest webmail-signin"))
+        assert tok.get("expires_in") == 10, tok
+        # A JMAP API call (Core/echo) on loopback; the status says whether the
+        # credentials were accepted.
+        echo = json.dumps({"using": ["urn:ietf:params:jmap:core"], "methodCalls": [["Core/echo", {}, "0"]]})
+        def jmap_status(auth):
+            return mail.succeed(f"curl -s -o /dev/null -w '%{{http_code}}' {auth} -H 'Content-Type: application/json' -d '{echo}' http://127.0.0.1:8180/jmap/").strip()
+        bearer = f"-H 'Authorization: Bearer {tok['access_token']}'"
+        code = jmap_status(bearer)
+        assert code == "200", f"fresh token got {code}"
+        code = jmap_status(bearer)
+        assert code == "200", f"fresh token from the cache got {code}"
+        mail.succeed("sleep 15")
+        code = jmap_status(bearer)
+        assert code == "401", f"expired token got {code}"
+        # A new token works; Basic still works and is still checked.
+        new_at = json.loads(mail.succeed("mailtest webmail-signin"))["access_token"]
+        code = jmap_status(f"-H 'Authorization: Bearer {new_at}'")
+        assert code == "200", f"new token got {code}"
+        for _ in range(2):
+            code = jmap_status("-u owner:owner-password")
+            assert code == "200", f"basic got {code}"
+        code = jmap_status("-u owner:wrong")
+        assert code == "401", f"wrong password got {code}"
+
     with subtest("no configuration errors"):
         # Errors that only come from the missing Internet in the VM are skipped:
         # the pyzor host lookup and the ASN/Geo and spam-rule downloads.

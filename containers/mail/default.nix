@@ -409,6 +409,12 @@ in
     {
       services.stalwart = {
         enable = true;
+        # nixpkgs' 0.15.5 with upstream's 0.16.0 fix of the HTTP auth cache: an
+        # expired OAuth token was accepted from the cache (patches/, README). Built
+        # from source.
+        package = pkgs.stalwart.overrideAttrs (old: {
+          patches = (old.patches or [ ]) ++ [ ./patches/auth-cache-expiry.patch ];
+        });
         # The same as system.stateVersion on kagoya-vps: data in /var/lib/stalwart,
         # everything in RocksDB, logs to the journal.
         stateVersion = "26.05";
