@@ -70,7 +70,8 @@ let
         for e in res[1][1]["list"]:
             emails[(e["messageId"] or ["?"])[0]] = {
                 "mailboxes": sorted(names[m] for m in e["mailboxIds"]),
-                "keywords": sorted(k for k in e["keywords"]),
+                # 1.x sets $hasattachment / $hasnoattachment itself; not copied data.
+                "keywords": sorted(k for k in e["keywords"] if k not in ("$hasattachment", "$hasnoattachment")),
                 "receivedAt": e["receivedAt"],
             }
         sieve = jmap([["SieveScript/get", {"accountId": acc}, "0"]],
@@ -146,6 +147,11 @@ pkgs.testers.runNixOSTest {
       # Test only: JMAP for the other VM (vandelay on `new`), and no DNS lookups.
       server.listener.migrate = { bind = [ "[::]:8190" ]; protocol = "http"; };
       config.local-keys = [ "server.listener.migrate.*" ];
+      # vandelay follows the URLs of the JMAP session: this listener's own.
+      http.url = lib.mkForce [
+        { "if" = "listener == 'migrate'"; "then" = "'http://old:8190'"; }
+        { "else" = "'https://mail.oriom.dev'"; }
+      ];
       resolver = { type = "custom"; custom = [ "udp://127.0.0.1:53" ]; timeout = "1s"; attempts = 1; };
       auth.spf.verify.ehlo = "disable";
       auth.spf.verify.mail-from = "disable";
@@ -158,6 +164,9 @@ pkgs.testers.runNixOSTest {
 
   nodes.new = { lib, ... }: {
     imports = [ common ];
+    # vandelay follows the URLs of the JMAP session; through Caddy from 127.0.0.1 it
+    # would get 400 (loopback X-Forwarded-For), so the session names port 8180.
+    systemd.services.stalwart.environment.STALWART_PUBLIC_URL = lib.mkForce "http://127.0.0.1:8180/";
     services.oriom-mail = {
       version = "1";
       secrets = [ "mail-recovery-admin" "mail-dkim-ed25519" ];
@@ -271,9 +280,16 @@ pkgs.testers.runNixOSTest {
             "emails": ["back@oriom.dev"], "roles": ["user"]}) + "' http://127.0.0.1:8180/api/principal")
         new.succeed(f"VANDELAY_PASSWORD='${ownerPassword}' vandelay --color never import jmap --url {NEW} "
                     "--auth-basic owner@oriom.dev --account-name owner@oriom.dev /tmp/back.sqlite 2>&1")
-        out = new.succeed(f"VANDELAY_PASSWORD='${ownerPassword}' vandelay --color never export --url {OLD} "
-                          "--auth-basic back --account-name back /tmp/back.sqlite 2>&1")
+        status, out = new.execute(f"VANDELAY_PASSWORD='${ownerPassword}' vandelay --color never export --url {OLD} "
+                                  "--auth-basic back --account-name back /tmp/back.sqlite 2>&1")
         print(out)
+        # The identity owner@oriom.dev is refused: `back` has another address (a test
+        # account beside `owner`). Nothing else may be refused or fail.
+        # Rows: Created Matched Refused Updated Destroyed Failed.
+        rows = {l.split()[0]: [int(x) for x in l.split()[-6:]] for l in out.splitlines()
+                if len(l.split()) >= 7 and all(x.isdigit() for x in l.split()[-6:])}
+        assert status == 0 or (status == 5 and rows["Identities"][2] == 1
+                               and rows["Total"][2] == 1 and rows["Total"][5] == 0), out
         src = dump(new, NEW, "owner@oriom.dev", "${ownerPassword}")
         dst = dump(old, "http://127.0.0.1:8180", "back", "${ownerPassword}")
         assert dst["mailboxes"] == src["mailboxes"], (dst["mailboxes"], src["mailboxes"])

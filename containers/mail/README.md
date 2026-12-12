@@ -524,10 +524,19 @@ administrator stays the way in when Kanidm is down.
 1. In Kanidm: `kanidm system oauth2 create-public oriom-mail 'Mail' https://mail.oriom.dev`,
    `add-redirect-url`, `update-scope-map oriom-mail <group> openid email profile` and
    `prefer-short-username oriom-mail` (the login becomes `<name>@oriom.dev`). Kanidm
-   accepts `urn:ietf:params:oauth:scope:mail` in a scope map; with
-   `unscopedTokens = "interoperable"` (default) it is not needed.
+   accepts URN scopes in a scope map. A token without Stalwart's scopes
+   (`unscopedTokens = "interoperable"`, default) reads and sends mail but cannot manage
+   the account: to make app passwords, add `urn:ietf:params:oauth:scope:mail
+   urn:stalwart:oauth:scope:security` to the scope map and request both scopes (a
+   token with any scope gets only the scopes it carries). The app password itself must
+   ask for no more than the token has: `permissions: {"@type": "Replace", ...}` with
+   the mail permissions (`tests/mail-oidc.nix` has the list), not the default
+   "same as the account".
 2. Set `v1.oidc.issuerUrl = "https://auth.oriom.dev/oauth2/openid/oriom-mail"` and
-   `audiences = [ "oriom-mail" ]`.
+   `audiences = [ "oriom-mail" ]`. Kanidm has one issuer per client and Stalwart takes
+   one, so the webmail signs in with this same client (`oauthClientId = "oriom-mail"`,
+   its callback added with `add-redirect-url`); its sign-in code (now Stalwart's own
+   OAuth, `/auth/token`) has to change to Kanidm's for that.
 3. Stalwart reads the provider's metadata only when it starts or reloads (30 seconds of
    retries). If the client did not exist or Kanidm was down then, Bearer logins get
    HTTP 500 ("Store not configured") until `systemctl restart stalwart-provision`.
@@ -576,6 +585,8 @@ export into 0.15); `tests/mail-migrate.nix` checks both directions.
   than 25.
 - A certificate renewal restarts Stalwart as before (systemd credentials); the plan
   updates the `Certificate` object from the files on every start.
+- 1.x adds the keywords `$hasattachment` / `$hasnoattachment` itself; otherwise the
+  copied keywords are the same.
 - Behind Caddy, a request whose `X-Forwarded-For` is a loopback address (a client on
   the VPS itself through `127.0.0.1`) gets HTTP 400 ("Invalid forwarding header").
   Clients from outside are not affected; checks on the VPS use its public address.

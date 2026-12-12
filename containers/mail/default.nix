@@ -206,7 +206,11 @@ in
         issuerUrl = lib.mkOption {
           type = lib.types.str;
           example = "https://auth.oriom.dev/oauth2/openid/oriom-mail";
-          description = "Issuer of the Kanidm OAuth2 client (Kanidm has one issuer per client).";
+          description = ''
+            Issuer of the Kanidm OAuth2 client. Kanidm has one issuer per client and
+            Stalwart takes one issuer, so every app that gets tokens for Stalwart (the
+            webmail too) uses this one client.
+          '';
         };
         audiences = lib.mkOption {
           type = lib.types.listOf lib.types.str;
@@ -226,9 +230,10 @@ in
           type = lib.types.enum [ "reject" "interoperable" "full" ];
           default = "interoperable";
           description = ''
-            Tokens without the urn:ietf:params:oauth:scope:* scopes (Kanidm cannot
-            issue scopes with colons): "interoperable" gives mail, contacts,
-            calendars and files, never management.
+            Tokens without the urn:ietf:params:oauth:scope:* and urn:stalwart:oauth:scope:*
+            scopes: "interoperable" gives mail, contacts, calendars and files, never
+            management. A token with scopes gets only those (app passwords need
+            urn:stalwart:oauth:scope:security; Kanidm can put URN scopes in a scope map).
           '';
         };
       };

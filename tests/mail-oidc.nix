@@ -72,6 +72,35 @@ let
         ctx.verify_mode = ssl.CERT_NONE
         return ctx
 
+    MAIL_PERMISSIONS = """
+        authenticate authenticateWithAlias emailSend emailReceive jmapMailboxGet jmapMailboxChanges jmapMailboxQuery
+        jmapMailboxQueryChanges jmapMailboxCreate jmapMailboxUpdate
+        jmapMailboxDestroy jmapThreadGet jmapThreadChanges jmapEmailGet
+        jmapEmailChanges jmapEmailQuery jmapEmailQueryChanges jmapEmailCreate
+        jmapEmailUpdate jmapEmailDestroy jmapEmailCopy jmapEmailImport
+        jmapEmailParse jmapSearchSnippetGet jmapIdentityGet jmapIdentityChanges
+        jmapIdentityCreate jmapIdentityUpdate jmapIdentityDestroy
+        jmapEmailSubmissionGet jmapEmailSubmissionChanges jmapEmailSubmissionQuery
+        jmapEmailSubmissionQueryChanges jmapEmailSubmissionCreate
+        jmapEmailSubmissionUpdate jmapEmailSubmissionDestroy jmapVacationResponseGet
+        jmapVacationResponseCreate jmapVacationResponseUpdate
+        jmapVacationResponseDestroy jmapSieveScriptGet jmapSieveScriptQuery
+        jmapSieveScriptValidate jmapSieveScriptCreate jmapSieveScriptUpdate
+        jmapSieveScriptDestroy imapAuthenticate imapAclGet imapAclSet imapMyRights
+        imapListRights imapAppend imapCapability imapId imapCopy imapMove imapCreate
+        imapDelete imapEnable imapExpunge imapFetch imapIdle imapList imapLsub
+        imapNamespace imapRename imapSearch imapSort imapSelect imapExamine
+        imapStatus imapStore imapSubscribe imapThread imapMetadataGet
+        imapMetadataSet imapMetadataPrivate sieveAuthenticate sieveListScripts
+        sieveSetActive sieveGetScript sievePutScript sieveDeleteScript
+        sieveRenameScript sieveCheckScript sieveHaveSpace
+       
+        sysMailRuleGet sysMailRuleCreate
+        sysMailRuleUpdate sysMailRuleDestroy sysMailRuleQuery sysBlockedSenderGet
+        sysBlockedSenderCreate sysBlockedSenderDestroy sysBlockedSenderQuery
+        sysSafeSenderGet sysSafeSenderCreate sysSafeSenderDestroy sysSafeSenderQuery
+    """.split()
+
     cmd = sys.argv[1]
     if cmd == "session":
         # session bearer TOKEN | session basic USER PASSWORD
@@ -87,7 +116,13 @@ let
         status, res = http("/jmap/", auth, {
             "using": ["urn:ietf:params:jmap:core", "urn:stalwart:jmap"],
             "methodCalls": [["x:AppPassword/set", {"accountId": acc,
-                             "create": {"a": {"description": "thunderbird"}}}, "0"]]})
+                             "create": {"a": {"description": "thunderbird",
+                                              # Only the mail scope's permissions
+                                              # (Stalwart's list, without POP3): a
+                                              # credential cannot get more than the
+                                              # token that creates it.
+                                              "permissions": {"@type": "Replace", "permissions":
+                                                              {p: True for p in MAIL_PERMISSIONS}}}}}, "0"]]})
         print(json.dumps({"status": status, "response": res}))
     elif cmd == "imap":
         # imap USER PASSWORD
@@ -258,7 +293,17 @@ pkgs.testers.runNixOSTest {
         assert not r["login"], r
 
     with subtest("an app password works for IMAP and SMTP"):
+        # An unscoped token (unscopedTokens = "interoperable") has mail access only:
+        # app passwords need urn:stalwart:oauth:scope:security in the token.
         r = oidc(f"app-password {tok}")
+        assert r["response"]["methodResponses"][0][0] == "error", r
+        kanidm("system oauth2 update-scope-map oriom-mail mail_users openid email profile "
+               "urn:ietf:params:oauth:scope:mail urn:stalwart:oauth:scope:security")
+        sec = machine.succeed(
+            f"KANIDM_PASSWORD={password} python3 ${./kanidm-token.py} https://${auth} oriom-mail "
+            "https://mail.oriom.dev/callback idm_admin openid urn:ietf:params:oauth:scope:mail "
+            "urn:stalwart:oauth:scope:security").strip()
+        r = oidc(f"app-password {sec}")
         print(json.dumps(r, indent=1))
         created = r["response"]["methodResponses"][0][1]["created"]["a"]
         secret = created.get("secret") or created.get("password")
