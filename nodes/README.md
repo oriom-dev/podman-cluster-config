@@ -24,9 +24,11 @@ does, a registered node is deployed with `bin/node-deploy.sh` over the tailnet.
 
 Owner gates are marked 🔑. Everything else is a script.
 
-1. Build the image and stage it off C: (WSL, `nix develop`):
-   `nix build .#node-image-hyperv` and copy `result/*.vhdx` to
-   `S:\HyperV\staging\node-image-hyperv.vhdx` (note `Get-FileHash` for `-ImageSha256`).
+1. Build the image and stage it on S: (WSL, `nix develop`):
+   `nix build .#node-image-hyperv` and copy the `.vhdx` to
+   `S:\HyperV\staging\node-image-hyperv.vhdx` (note its sha256 for `-ImageSha256`).
+   provision.ps1 puts the system disk (root and Nix store, at most 32 GB) on C:
+   and the data disk on S:; `-SystemDrive S` keeps everything off C:.
 2. 🔑 Administrator Windows PowerShell on desktop-1:
    `provision.ps1 -VmName home-desktop-next -Ipv4 10.250.0.3 -ImagePath S:\HyperV\staging\node-image-hyperv.vhdx`.
    The VM starts, receives its name and address through KVP, makes its keys and
@@ -51,14 +53,17 @@ Owner gates are marked 🔑. Everything else is a script.
 
 ## Management key
 
-The owner's `id_mldsa44_ed25519` is `ssh-mldsa44-ed25519@openssh.com`, the
-pre-standard name used by Win32-OpenSSH 10.4p1. OpenSSH 10.6p2 (this nixpkgs, sshd
-on the nodes and `ssh` in the devShell) only knows `ssh-mldsa44-ed25519` and refuses
-the key; OpenSSH 10.3p1 (WSL's global ssh) and Win32-OpenSSH 9.5p2 (System32) know
-no ML-DSA at all. Until the names agree, the nodes accept the `desktop1` Ed25519
-key; the key exchange is post-quantum anyway (mlkem768x25519). Options: a new key
-from `ssh-keygen -t mldsa44-ed25519` (OpenSSH ≥ 10.6, kept in WSL, not in the
-Windows agent), or waiting for Win32-OpenSSH to adopt the standard name.
+The owner's `id_mldsa44_ed25519` on Windows is `ssh-mldsa44-ed25519@openssh.com`,
+the pre-standard name of Win32-OpenSSH 10.4p1. OpenSSH 10.6p2 (this nixpkgs: sshd on
+the nodes, `ssh` in the devShell) only knows `ssh-mldsa44-ed25519` and refuses it;
+WSL's global ssh (10.3p1) and Win32-OpenSSH 9.5p2 know no ML-DSA at all.
+
+Decided (owner, 2026-12-12): a new key with the standard name, made by the owner in
+WSL with the devShell's OpenSSH (`ssh-keygen -t mldsa44-ed25519`), kept in WSL as
+`~/.ssh/id_mldsa44_ed25519_admin` with a passphrase, and loaded into a WSL
+ssh-agent only while it is used. Its public key goes into `_base/admin-keys.nix`.
+Until then the nodes accept the `desktop1` Ed25519 key from the Windows agent; the
+key exchange is post-quantum either way (mlkem768x25519).
 
 ## Snapshots
 

@@ -1,7 +1,7 @@
 # Copy to nodes/ssh_config (gitignored) and replace REPO and the addresses.
-# The nodes are reached over the Headscale tailnet only (bin/admin-tailnet.sh up);
-# keys come from the Windows OpenSSH agent through bin/win-agent-bridge.sh, which
-# runs only while ssh runs.
+# The nodes are reached over the Headscale tailnet only (bin/admin-tailnet.sh up).
+# Use the ssh of the devShell (nix develop, OpenSSH 10.6p2): WSL's global ssh
+# (10.3p1) knows no ML-DSA keys.
 
 Host home-desktop-next
   # `tailscale ip` of the node: bin/admin-tailnet.sh status
@@ -9,8 +9,14 @@ Host home-desktop-next
 
 Host home-desktop-next 100.64.*
   User operator
-  ProxyCommand REPO/bin/win-agent-bridge.sh proxy %h %p %r
-  IdentityAgent ${XDG_RUNTIME_DIR}/win-agent/%r@%h:%p
   UserKnownHostsFile REPO/nodes/known_hosts
   StrictHostKeyChecking yes
   KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512
+  # The owner's ML-DSA-44+Ed25519 key in the WSL ssh-agent (nodes/README.md):
+  ProxyCommand REPO/bin/win-agent-bridge.sh tailnet %h %p
+  IdentityFile ~/.ssh/id_mldsa44_ed25519_admin.pub
+  IdentitiesOnly yes
+  # Or the desktop1 Ed25519 key in the Windows agent, through the bridge; use
+  # these two lines instead of the three above:
+  #   ProxyCommand REPO/bin/win-agent-bridge.sh proxy %h %p %r
+  #   IdentityAgent ${XDG_RUNTIME_DIR}/win-agent/%r@%h:%p

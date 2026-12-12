@@ -10,6 +10,9 @@
 #       connection itself over the admin tailnet (bin/admin-tailnet.sh). The TCP
 #       connection leaves from WSL, not from Windows: the node VMs have no inbound
 #       exception for the Windows host (10.250.0.1).
+#   ProxyCommand  <repo>/bin/win-agent-bridge.sh tailnet %h %p
+#       Only the admin tailnet, no bridge: for a key held by the WSL ssh-agent
+#       (the owner's ML-DSA-44+Ed25519 key, nodes/README.md).
 #   bin/win-agent-bridge.sh check
 #       Lists the keys the Windows agent offers through the bridge (ssh-add -l).
 #
@@ -43,15 +46,23 @@ start_bridge() { # SOCKET: listen until this script exits
   exit 1
 }
 
+tailnet_nc() { # HOST PORT over the admin tailnet (bin/admin-tailnet.sh)
+  local ts_socket=${ADMIN_TAILNET_SOCKET:-${XDG_RUNTIME_DIR:-/tmp}/oriom-admin-tailnet.sock}
+  [[ -S $ts_socket ]] || { echo 'win-agent-bridge: the admin tailnet is down (bin/admin-tailnet.sh up)' >&2; exit 1; }
+  tailscale --socket="$ts_socket" nc "$1" "$2"
+}
+
 case ${1:-} in
   proxy)
     [[ $# -eq 4 ]] || { echo 'usage: win-agent-bridge.sh proxy HOST PORT USER' >&2; exit 2; }
     host=$2 port=$3 user=$4
     start_bridge "$dir/$user@$host:$port"
-    ts_socket=${ADMIN_TAILNET_SOCKET:-${XDG_RUNTIME_DIR:-/tmp}/oriom-admin-tailnet.sock}
-    [[ -S $ts_socket ]] || { echo 'win-agent-bridge: the admin tailnet is down (bin/admin-tailnet.sh up)' >&2; exit 1; }
     # Not exec: the trap must stop the bridge when the connection ends.
-    tailscale --socket="$ts_socket" nc "$host" "$port"
+    tailnet_nc "$host" "$port"
+    ;;
+  tailnet)
+    [[ $# -eq 3 ]] || { echo 'usage: win-agent-bridge.sh tailnet HOST PORT' >&2; exit 2; }
+    tailnet_nc "$2" "$3"
     ;;
   relay) # one agent connection on stdin/stdout, started by the socat above
     exec "$powershell" -NoProfile -NonInteractive -EncodedCommand "$relay" 2>/dev/null
@@ -61,7 +72,7 @@ case ${1:-} in
     SSH_AUTH_SOCK="$dir/check-$$" ssh-add -l
     ;;
   *)
-    echo 'usage: win-agent-bridge.sh proxy HOST PORT USER | check' >&2
+    echo 'usage: win-agent-bridge.sh proxy HOST PORT USER | tailnet HOST PORT | check' >&2
     exit 2
     ;;
 esac
