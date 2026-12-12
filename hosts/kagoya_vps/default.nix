@@ -54,9 +54,10 @@ in
   services.oriom-mail.enable = true;
   services.oriom-mail.directInbound = true;
   services.oriom-mail.secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" ];
-  # Copy received mail (not spam) to the owner's Gmail while moving (owner's
-  # decision, 2026-12-11; README).
-  services.oriom-mail.gmailCopy.enable = true;
+  # No copy to the owner's Gmail (owner's decision, 2026-12-13): Gmail rate-limited the
+  # copies as unsolicited (421 UnsolicitedRateLimitError). mail-copy-to may stay in
+  # secrets.yaml and in the list above; set this to true to turn the copy back on.
+  services.oriom-mail.gmailCopy.enable = false;
   # A regular admin account exists in Stalwart (owner, 2026-12-11). mail-admin-secret
   # stays in secrets.yaml and in the list above: set this back to true to recover.
   services.oriom-mail.fallbackAdmin = false;
