@@ -140,7 +140,12 @@ list_accounts() {
   rm -f "$ACCOUNTS.new"
 }
 
-account_names() { jq -r '.[].name' "$ACCOUNTS"; }
+# Accounts not moved (space separated; MIGRATE_SKIP overrides): 0.15's "admin" is the
+# management account (no mail), and 1.x's recovery administrator already has the name.
+SKIP=${MIGRATE_SKIP-admin}
+account_names() {
+  jq -r --arg skip "$SKIP" '($skip | split(" ")) as $s | .[].name | select(. as $n | $s | index($n) | not)' "$ACCOUNTS"
+}
 local_part() { echo "${1%@*}"; }
 
 cmd_archive() {
@@ -148,6 +153,7 @@ cmd_archive() {
   start_scratch "$dump"
   list_accounts
   echo "accounts: $(account_names | tr '\n' ' ')"
+  [ -z "$SKIP" ] || echo "not moved: $SKIP"
   for name in $(account_names); do
     t0=$(date +%s)
     VANDELAY_PASSWORD=$LPASS vandelay --color never import jmap -q \

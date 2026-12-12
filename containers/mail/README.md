@@ -573,6 +573,9 @@ removed when it ends), and keeps one archive per account in
 | `oriom-mail-migrate export` | 1.x: copy the archives in (`--update-keywords`: a second run adds only what is new) |
 | `oriom-mail-migrate check` | counts in the archives and in 1.x |
 
+The 0.15 account `admin` (management only, no mail) is not moved: 1.x's recovery
+administrator has that name. `MIGRATE_SKIP="<names>"` sets the list (empty: move all).
+
 0.15 and 1.x cannot both listen on 25, so the mail is copied after the switch, from
 the export taken at the switch:
 
