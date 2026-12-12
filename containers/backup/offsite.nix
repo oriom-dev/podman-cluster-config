@@ -5,10 +5,15 @@
 # logged and tolerated, so it does not leave a failed unit (which would also block
 # deployments). The job fails only when the last successful copy is older than
 # 48 hours, i.e. when the off-host RPO is actually violated.
-{ config, pkgs, ... }:
+{ config, lib, pkgs, ... }:
 let
   root = "/var/lib/backup";
-  receiver = "100.64.0.2:8000"; # home-desktop (tag:worker), stable Headscale address
+  # The receiver by its tailnet node name, not by address. The first name that the
+  # tailnet knows wins: home-desktop-next until the cut-over renames it home-desktop
+  # (and the old node home-desktop-old), so the rename needs no change here.
+  # `tailscale ip` resolves from the netmap: this host does not use MagicDNS.
+  receiverNames = [ "home-desktop-next" "home-desktop" ];
+  port = 8000;
   user = "kagoya-vps";
   maxAgeSeconds = 48 * 3600;
   stamp = "${root}/offsite-last-success";
@@ -23,7 +28,7 @@ in
   systemd.services.backup-offsite = {
     description = "Copy restic snapshots to home-desktop";
     after = [ "tailscaled.service" ];
-    path = [ pkgs.restic pkgs.coreutils pkgs.bash ];
+    path = [ pkgs.restic pkgs.coreutils pkgs.bash config.services.tailscale.package ];
     environment = {
       RESTIC_PASSWORD_FILE = config.sops.secrets.restic_password.path;
       RESTIC_REST_USERNAME = user;
@@ -45,18 +50,27 @@ in
       last=$(cat ${stamp} 2>/dev/null || echo 0)
       age=$(( now - last ))
 
-      if ! timeout 10 bash -c 'exec 3<>/dev/tcp/${builtins.replaceStrings [ ":" ] [ "/" ] receiver}' 2>/dev/null; then
+      receiver=""
+      for name in ${lib.escapeShellArgs receiverNames}; do
+        if addr=$(tailscale ip -4 "$name" 2>/dev/null) && [ -n "$addr" ]; then
+          receiver=$addr:${toString port}
+          echo "receiver $name ($receiver)"
+          break
+        fi
+      done
+
+      if [ -z "$receiver" ] || ! timeout 10 bash -c "exec 3<>/dev/tcp/''${receiver%:*}/''${receiver#*:}" 2>/dev/null; then
         if (( age > ${toString maxAgeSeconds} )); then
-          echo "receiver ${receiver} unreachable; last successful copy $(( age / 3600 )) h ago exceeds the 48 h RPO" >&2
+          echo "receiver ${toString receiverNames} unreachable; last successful copy $(( age / 3600 )) h ago exceeds the 48 h RPO" >&2
           exit 1
         fi
-        echo "receiver ${receiver} unreachable; last successful copy $(( age / 3600 )) h ago, within the 48 h RPO"
+        echo "receiver ${toString receiverNames} unreachable; last successful copy $(( age / 3600 )) h ago, within the 48 h RPO"
         exit 0
       fi
 
       for job in pds daily; do
         src=${root}/restic-$job
-        dst=rest:http://${receiver}/${user}/$job
+        dst=rest:http://$receiver/${user}/$job
         if ! restic -r "$dst" cat config > /dev/null 2>&1; then
           # Same chunker parameters keep deduplication across the two repositories.
           restic -r "$dst" init --from-repo "$src" \
