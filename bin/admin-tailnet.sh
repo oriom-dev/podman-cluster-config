@@ -12,8 +12,16 @@
 # First login: the owner issues a key on the VPS and pipes it in, so it is never
 # printed:  bin/node-preauth.sh tag:admin --stdout | bin/admin-tailnet.sh up
 #
-# Needs tailscale (devShell: nix develop).
+# Needs tailscale and tailscaled: outside the devShell the script re-runs itself
+# under `nix shell` with the repository's nixpkgs.
 set -euo pipefail
+
+if ! command -v tailscaled >/dev/null || ! command -v tailscale >/dev/null; then
+  [[ -z ${ADMIN_TAILNET_REEXEC:-} ]] || { echo 'tailscaled not found' >&2; exit 1; }
+  repo=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+  ADMIN_TAILNET_REEXEC=1 exec nix shell --inputs-from "$repo" nixpkgs#tailscale \
+    --command "$repo/bin/admin-tailnet.sh" "$@"
+fi
 
 state=${XDG_STATE_HOME:-$HOME/.local/state}/oriom-admin-tailnet
 socket=${ADMIN_TAILNET_SOCKET:-${XDG_RUNTIME_DIR:-/tmp}/oriom-admin-tailnet.sock}
@@ -43,8 +51,9 @@ case ${1:-} in
         if [[ -t 0 ]]; then
           read -rsp 'tag:admin pre-auth key (input hidden): ' key; echo
         else
-          read -r key
+          read -r key || true
         fi
+        [[ -n $key ]] || { echo 'no tag:admin key received (did bin/node-preauth.sh fail?)' >&2; exit 1; }
         f=$(mktemp); trap 'rm -f "$f"' EXIT
         printf '%s' "$key" > "$f"; unset key
         ts up "${opts[@]}" --auth-key="file:$f" --timeout=60s

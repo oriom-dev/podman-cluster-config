@@ -3,7 +3,7 @@
 # that expires in 10 minutes (roadmap M2). The key goes from Headscale to the node
 # through this pipe only; it is never printed or stored in the repository.
 #
-#   ./bin/tailnet-enroll.sh kagoya_vps1 tag:ingress kagoya-vps
+#   ./bin/tailnet-enroll.sh operator@oriom.dev tag:ingress kagoya-vps
 #   ./bin/tailnet-enroll.sh home-desktop tag:worker home-desktop -F hosts/home_desktop/ssh_config
 #
 # The tag comes from the pre-auth key. Do not also pass --advertise-tags: Headscale
@@ -17,12 +17,14 @@ set -euo pipefail
 [[ $# -ge 3 ]] || { echo 'usage: tailnet-enroll.sh SSH_TARGET TAG HOSTNAME [SSH_OPTION...]' >&2; exit 1; }
 target=$1 tag=$2 name=$3
 shift 3
-headscale_host=${HEADSCALE_SSH:-kagoya_vps1}
 login_server=${HEADSCALE_URL:-https://headscale.oriom.dev}
+repo=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+# shellcheck source=bin/lib/headscale-ssh.sh
+. "$repo/bin/lib/headscale-ssh.sh"
 
 [[ $tag =~ ^tag:[a-z0-9-]+$ && $name =~ ^[a-z0-9-]+$ ]] || { echo 'invalid tag or hostname' >&2; exit 1; }
 
-ssh -o BatchMode=yes "$headscale_host" \
+headscale_ssh \
   "sudo -n headscale preauthkeys create --tags $tag --expiration 10m -o json-line" |
   sed -n 's/.*"key":"\([^"]*\)".*/\1/p' |
   ssh -o BatchMode=yes "$@" "$target" "

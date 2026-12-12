@@ -10,11 +10,15 @@
 #
 # The key is never printed to the terminal or written to the repository. In
 # clipboard mode the clipboard is cleared when you press Enter.
+#
+# The VPS is reached by name (bin/lib/headscale-ssh.sh; HEADSCALE_SSH overrides).
 set -euo pipefail
 
 tag=${1:-}
 mode=${2:-clipboard}
-headscale_host=${HEADSCALE_SSH:-kagoya_vps1}
+repo=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+# shellcheck source=bin/lib/headscale-ssh.sh
+. "$repo/bin/lib/headscale-ssh.sh"
 
 case $tag in
   tag:pending | tag:admin) ;;
@@ -23,7 +27,7 @@ esac
 [[ $mode == clipboard || $mode == --stdout ]] || { echo "unknown option $mode" >&2; exit 2; }
 
 issue() {
-  ssh -o BatchMode=yes "$headscale_host" \
+  headscale_ssh \
     "sudo -n headscale preauthkeys create --tags $tag --expiration 30m -o json-line" |
     sed -n 's/.*"key":"\([^"]*\)".*/\1/p'
 }

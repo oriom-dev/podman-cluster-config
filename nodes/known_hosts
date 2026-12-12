@@ -1,2 +1,4 @@
 # SSH host keys of the nodes in nodes/ (from their registration bundles,
 # bin/node-bundle.sh). Used by nodes/ssh_config (UserKnownHostsFile).
+# kagoya-vps (Headscale, reached as operator@headscale.oriom.dev by bin/lib/headscale-ssh.sh)
+kagoya-vps ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAID7uB5cKzxX5RvQdQ2SYM5xoYHlJFEvmWTUeOazg7Ibx

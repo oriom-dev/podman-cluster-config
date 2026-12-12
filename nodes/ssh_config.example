@@ -20,3 +20,12 @@ Host home-desktop-next 100.64.*
   # these two lines instead of the three above:
   #   ProxyCommand REPO/bin/win-agent-bridge.sh proxy %h %p %r
   #   IdentityAgent ${XDG_RUNTIME_DIR}/win-agent/%r@%h:%p
+
+# The VPS (Headscale), by name; the bin/ scripts reach it the same way without this
+# file (bin/lib/headscale-ssh.sh): ssh -F nodes/ssh_config kagoya-vps
+Host kagoya-vps
+  HostName headscale.oriom.dev
+  User operator
+  HostKeyAlias kagoya-vps
+  UserKnownHostsFile REPO/nodes/known_hosts
+  StrictHostKeyChecking yes
