@@ -109,7 +109,9 @@ in
       # live WAL database; the route index in network/ is rebuilt daily.
       ++ lib.optional (config.services.timep-app.enable or false) "/var/lib/timep/backup"
       # Mail: the export written by stalwart-export.service just before.
-      ++ lib.optional (config.services.oriom-mail.enable or false) "/var/lib/stalwart-export";
+      ++ lib.optional (config.services.oriom-mail.enable or false) "/var/lib/stalwart-export"
+      # Kanidm (containers/kanidm): kanidmd's own online backups, written at 03:00.
+      ++ lib.optional (config.services.oriom-kanidm.enable or false) "/var/lib/kanidm/backups";
       timer = { OnCalendar = "*-*-* 03:30:00"; RandomizedDelaySec = "15m"; Persistent = true; };
       prune = [ "--keep-daily 7" "--keep-weekly 4" "--keep-monthly 6" ];
     };

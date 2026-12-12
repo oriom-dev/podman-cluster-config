@@ -25,6 +25,7 @@ in
     ../../containers/timep-ingest
     ../../containers/timep-app
     ../../containers/mail
+    ../../containers/kanidm
   ];
 
   services.cluster-hello.enable = true;
@@ -80,6 +81,9 @@ in
   # owner's OK (new public paths).
   services.oriom-mail.webmail.enable = true;
   services.oriom-mail.webmail.package = inputs.webmail.packages.x86_64-linux.webmail;
+  # Kanidm (OIDC / OAuth2 identity provider) at https://auth.oriom.dev; public with the
+  # owner's OK (2026-12-12). First steps on the host: reports/kanidm-setup-2026-12-12.md.
+  services.oriom-kanidm.enable = true;
   # Temporary: remove after the external connectivity investigation (see its README).
   services.omni-tcp-probe.enable = true;
 
