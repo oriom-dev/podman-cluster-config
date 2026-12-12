@@ -60,10 +60,11 @@ WSL's global ssh (10.3p1) and Win32-OpenSSH 9.5p2 know no ML-DSA at all.
 
 Decided (owner, 2026-12-12): a new key with the standard name, made by the owner in
 WSL with the devShell's OpenSSH (`ssh-keygen -t mldsa44-ed25519`), kept in WSL as
-`~/.ssh/id_mldsa44_ed25519_admin` with a passphrase, and loaded into a WSL
-ssh-agent only while it is used. Its public key goes into `_base/admin-keys.nix`.
-Until then the nodes accept the `desktop1` Ed25519 key from the Windows agent; the
-key exchange is post-quantum either way (mlkem768x25519).
+`~/.ssh/id_mldsa44_ed25519` with a passphrase, and loaded into a WSL ssh-agent
+only while it is used. Its public key is `_base/admin-keys/desktop1-wsl-mldsa44.pub`
+(`SHA256:/PVtWF0sCqGiQQNDEbz+W4ek1DchWOBqd3dEfTlmwC8`). The nodes also accept the
+`desktop1` Ed25519 key from the Windows agent until it is removed; the key exchange
+is post-quantum either way (mlkem768x25519).
 
 ## Snapshots
 
