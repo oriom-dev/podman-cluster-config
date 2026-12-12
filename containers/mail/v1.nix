@@ -367,13 +367,20 @@ let
     ${recoveryMode}
     ${pkg}/bin/stalwart --config=${configFile} &
     pid=$!
-    for _ in $(seq 180); do
-      curl -sf -m 2 -o /dev/null http://127.0.0.1:${toString provisionPort}/healthz/live && break
+    # Seconds on the VPS; minutes in a VM on a loaded host.
+    live=
+    for _ in $(seq 600); do
+      if curl -sf -m 2 -o /dev/null http://127.0.0.1:${toString provisionPort}/healthz/live; then live=1; break; fi
       kill -0 "$pid" 2>/dev/null || { echo "stalwart (recovery mode) exited" >&2; exit 1; }
       sleep 1
     done
     status=0
-    ${applyPlan} || status=$?
+    if [ -n "$live" ]; then
+      ${applyPlan} || status=$?
+    else
+      echo "stalwart (recovery mode) did not answer on 127.0.0.1:${toString provisionPort}" >&2
+      status=1
+    fi
     kill -INT "$pid"
     wait "$pid" || true
     [ "$status" = 0 ] || exit "$status"
@@ -458,7 +465,8 @@ in
         ImportCredential = [ "oriom-mail-maintenance" ];
         ExecStartPre = provision;
         ExecStart = run;
-        TimeoutStartSec = 300;
+        # Two starts (provisioning, then the server); generous for slow VMs.
+        TimeoutStartSec = 1200;
         KillSignal = "SIGINT";
         Restart = "on-failure";
         RestartSec = 5;
