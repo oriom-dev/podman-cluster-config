@@ -84,4 +84,8 @@ podman stats --no-stream timep-app timep-ingest
   `timep` network and goes back to its previous settings; `/var/lib/timep` and its
   backups stay.
 - Whole system: `./bin/vps-rollback.sh`, or revert the commit and deploy.
+- Once the app has run timep 8827413 or later (migration 0003, text invite ids), do not
+  go back to an older image with the same database: invites break (the old binary fails
+  with `Invalid column type Text`, and invites it creates have a NULL id). Go back only
+  together with a copy of `timep.db` taken before the upgrade.
 - Restore the database: stop `podman-timep-app`, `sudo restic-daily restore latest --include /var/lib/timep/backup --target /tmp/restore`, copy the newest `timep-<date>.db` to `/var/lib/timep/timep.db` (owner 65532, remove `timep.db-wal` and `-shm`), start it.
