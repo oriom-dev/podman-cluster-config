@@ -21,7 +21,9 @@ Differences from hosts/home_desktop/provision.ps1 (the current home-desktop):
   - No inbound exception at all: management is over the Headscale tailnet
     (tag:admin -> :22). The host cannot reach the VM, as the VM cannot reach the host.
   - Dynamic memory (startup 4 GB, at most 16 GB by default).
-  - Both VHDX files off C: by default (S:, WD Black); the system disk stays small.
+  - System VHDX (root and the Nix store) on C: (NVMe), at most 32 GB, so deploys and
+    boots stay fast; the data VHDX on S: (WD Black HDD). -SystemDrive S puts the
+    system disk on S: too (slower Nix store, nothing on C:).
   - Production checkpoints are allowed (the owner takes them by hand before a risky
     change); no automatic checkpoints. Routine snapshots are btrfs snapshots inside
     the VM (nodes/_base/data-disk.nix).
@@ -42,6 +44,8 @@ param(
     [string] $Ipv4,
     [string] $ImagePath,
     [string] $ImageSha256,
+    [ValidateSet('C', 'S')]
+    [string] $SystemDrive = 'C',
     [string] $SystemDir,
     [string] $DataDir,
     [string] $SwitchName = 'oriom-node',
@@ -54,11 +58,10 @@ param(
     [long] $SystemDiskBytes = 32GB,
     [long] $DataDiskBytes = 512GB,
     [bool] $SecretsHolder = $true,
-    [switch] $AllowSystemDrive,
     [switch] $DeleteDisks
 )
 $ErrorActionPreference = 'Stop'
-if (-not $SystemDir) { $SystemDir = "S:\HyperV\$VmName" }
+if (-not $SystemDir) { $SystemDir = "${SystemDrive}:\HyperV\$VmName" }
 if (-not $DataDir) { $DataDir = "S:\HyperV\$VmName" }
 $ns = 'root\virtualization\v2'
 
@@ -168,8 +171,15 @@ if (-not $Ipv4) { throw '-Ipv4 is required (for example 10.250.0.3)' }
 if ($Ipv4 -notmatch "^$([regex]::Escape($Prefix))\.(\d{1,3})$" -or [int]$Matches[1] -lt 2 -or [int]$Matches[1] -gt 254) {
     throw "-Ipv4 must be $Prefix.2 to $Prefix.254"
 }
-foreach ($dir in $SystemDir, $DataDir) {
-    if (-not $AllowSystemDrive -and $dir -match '^[Cc]:') { throw "$dir is on C:, which is small; pass -AllowSystemDrive to insist" }
+# C: (NVMe, 930 GB, about 136 GB free on 2026-12-12) only takes the small system
+# disk: at most 48 GB, and only while C: keeps 64 GB free beyond that maximum.
+if ($DataDir -match '^[Cc]:') { throw "the data disk must not be on C: ($DataDir)" }
+if ($SystemDir -match '^[Cc]:') {
+    if ($SystemDiskBytes -gt 48GB) { throw 'a system disk on C: is limited to 48 GB; use -SystemDrive S for more' }
+    $free = (Get-Volume -DriveLetter C).SizeRemaining
+    if (-not (Test-Path (Join-Path $SystemDir "$VmName.vhdx")) -and $free -lt ($SystemDiskBytes + 64GB)) {
+        throw ("C: has {0:N0} GB free; it needs the disk's maximum plus 64 GB. Use -SystemDrive S" -f ($free / 1GB))
+    }
 }
 # The same address on another VM of the switch would break both.
 foreach ($other in Get-VM | Where-Object { $_.Name -ne $VmName }) {
