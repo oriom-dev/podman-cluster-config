@@ -14,7 +14,7 @@ this server receives `oriom.dev` directly, with a catch-all. The earlier stage 1
 | Package | nixpkgs `stalwart` 0.15.5 with `patches/auth-cache-expiry.patch`, built from source (no binary cache). 0.15.5 trusted a cached HTTP login (OAuth token or Basic) without a check once the cache entry had expired, so an access token kept working after its expiry; the patch is upstream's 0.16.0 fix (`expires > now`). The VM test checks that an expired token gets 401 |
 | Public ports | 25/tcp SMTP: any `oriom.dev` address from anyone (catch-all through the `@oriom.dev` alias, delivered locally); other domains are refused at RCPT TO (no relay). 465/tcp submission with implicit TLS (authentication required; MAIL FROM and the From header must be one address of the account, and the same. With the catch-all alias every `oriom.dev` address is the account's, so it can send as any of them; other domains are refused). 993/tcp IMAP with implicit TLS 1.3 only (`imap.enable`; no 143, no STARTTLS). IPv4 and IPv6 (dual-stack sockets). Nothing else is opened. Per client address (IPv4, IPv6 /64) the firewall allows 20 concurrent connections and 60 new ones a minute (burst 120) on these ports (`connectionLimits`) |
 | Logins | no ban for failed logins (`server.auto-ban.auth.rate = false`). Accounts have TOTP, so the password alone does not work for IMAP/SMTP: mail clients use app passwords. Failed logins are logged ("Authentication failed", client address and login). See "Mail clients" |
-| HTTP | `127.0.0.1:8180` only (JMAP, management API, webadmin). Caddy publishes `https://mail.oriom.dev` with `/.well-known/jmap` and `/jmap/*` only, plus the webmail with `webmail.enable` (below); every other path is 404. Webadmin and management: `ssh -L 8180:127.0.0.1:8180 operator@<vps>`, or on the tailnet (`adminTailnet`, below) |
+| HTTP | `127.0.0.1:8180` only (JMAP, management API, webadmin). Caddy publishes `https://mail.oriom.dev` with `/.well-known/jmap` and `/jmap/*` only, plus the webmail with `webmail.enable` (below); every other path is 404. Webadmin and management: `ssh -L 8180:127.0.0.1:8180 oriom.dev`, or on the tailnet (`adminTailnet`, below) |
 | TLS | one certificate for `mail.oriom.dev` from `security.acme` (HTTP-01, challenge served by Caddy); Stalwart reads it through systemd credentials and is restarted on renewal |
 | Data | `/var/lib/stalwart` (RocksDB, `stateVersion` 26.05) |
 | Outbound | MX delivery from the fixed addresses `133.18.180.180` and (with `outboundIPv6 = true`) `2406:8c00:0:3462:133:18:180:180`, HELO `mail.oriom.dev`. At most 20 messages per recipient domain per hour and 200 per sender domain per day (mail leaving the server only; excess waits in the queue); DKIM (RSA and Ed25519) for authenticated `oriom.dev` senders, DSNs and Sieve redirects (the Gmail copy) |
@@ -113,7 +113,7 @@ address, as insurance during the move. Off by default.
 
 ## Setup (owner, webadmin)
 
-Over `ssh -L 8180:127.0.0.1:8180 operator@<vps>`, webadmin at
+Over `ssh -L 8180:127.0.0.1:8180 oriom.dev`, webadmin at
 `http://127.0.0.1:8180/login` as `admin`:
 
 1. Domains: `oriom.dev`. (Until it exists, port 25 refuses `oriom.dev` with
@@ -443,7 +443,7 @@ only.
    not in arguments, the environment, files or the shell history.
 
    ```sh
-   ssh operator@<vps>
+   ssh oriom.dev
    oriom-gmail-import --account <login> --gmail <address>@gmail.com --dry-run
    ```
 
