@@ -59,8 +59,8 @@ health_once() {
   [[ $appview_status == 303 ]] || return 1
   curl --fail --silent --show-error --output /dev/null \
     --connect-timeout 3 --max-time 5 https://mosimo.oriom.dev/ || return 1
-  if [[ $check_deployment == deployment ]] || unit_exists podman-cluster-hello; then
-    systemctl is-active --quiet podman-cluster-hello.service || return 1
+  if [[ $check_deployment == deployment ]] || unit_exists podman-hello; then
+    systemctl is-active --quiet podman-hello.service || return 1
     curl --fail --silent --show-error \
       --connect-timeout 3 --max-time 5 http://127.0.0.1:3001/ |
       grep -Fxq 'hello from kagoya-vps' || return 1

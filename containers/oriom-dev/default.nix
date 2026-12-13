@@ -33,7 +33,7 @@
       restartUnits = [ "podman-oriom-dev.service" ];
     };
     # CoAP, Gopher and Gemini cannot go through Caddy.
-    cluster.containerPolicy.publicPortContainers = [ "oriom-dev" ];
+    oriom.containerPolicy.publicPortContainers = [ "oriom-dev" ];
     systemd.services.podman-oriom-dev = {
       requires = [ "cluster-agent.socket" ];
       after = [ "cluster-agent.socket" ];

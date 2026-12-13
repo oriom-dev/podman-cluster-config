@@ -1,14 +1,14 @@
 # Evaluation-time guards for virtualisation.oci-containers on every host.
 #
 # - Host ports bind to loopback; Caddy or Tailscale is the way in. A module that must
-#   listen publicly lists its container in `cluster.containerPolicy.publicPortContainers`
+#   listen publicly lists its container in `oriom.containerPolicy.publicPortContainers`
 #   next to the firewall rule, so the exception is reviewed where it is introduced.
 # - No two containers publish the same host port.
 # - Registry images are pinned by digest; `localhost/` images are built from this
 #   repository with a content-derived tag (lib/local-image.nix).
 { config, lib, ... }:
 let
-  cfg = config.cluster.containerPolicy;
+  cfg = config.oriom.containerPolicy;
   containers = config.virtualisation.oci-containers.containers;
 
   # "[ip:]hostPort:containerPort[/proto]" -> { ip, hostPort, proto }
@@ -45,7 +45,7 @@ let
     containers;
 in
 {
-  options.cluster.containerPolicy.publicPortContainers = lib.mkOption {
+  options.oriom.containerPolicy.publicPortContainers = lib.mkOption {
     type = lib.types.listOf lib.types.str;
     default = [ ];
     description = "Containers allowed to publish host ports on non-loopback addresses.";

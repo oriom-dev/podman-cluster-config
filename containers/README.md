@@ -22,7 +22,7 @@ The smallest working example is `cluster-hello`. To add a server, copy it, then:
 `modules/container-policy.nix` fails `nix flake check` and every host build when:
 
 - a container publishes a port on a non-loopback address without listing itself in
-  `cluster.containerPolicy.publicPortContainers` (declared next to its firewall rule);
+  `oriom.containerPolicy.publicPortContainers` (declared next to its firewall rule);
 - two containers publish the same host port;
 - a registry image is not pinned by digest.
 

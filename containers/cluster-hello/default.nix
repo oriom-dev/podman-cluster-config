@@ -7,7 +7,7 @@ in
   options.services.cluster-hello.enable = lib.mkEnableOption "hello.oriom.dev echo service";
 
   config = lib.mkIf cfg.enable {
-    virtualisation.oci-containers.containers.cluster-hello = {
+    virtualisation.oci-containers.containers.hello = {
       # Pin by digest: the tag documents intent, the digest decides what runs.
       image = "docker.io/hashicorp/http-echo:1.0@sha256:fcb75f691c8b0414d670ae570240cbf95502cc18a9ba57e982ecac589760a186";
       cmd = [ "-listen=:5678" "-text=hello from ${config.networking.hostName}" ];

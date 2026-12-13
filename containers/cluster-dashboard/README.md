@@ -8,7 +8,7 @@ the node's remaining capacity. One hour of history is kept in memory.
  tag:host / tag:mobile ──(Tailscale tailnet oriom-dev.github, svc:dashboard https:443)─┐
                                                                                       ▼
  kagoya-vps ┌─ netns of container cluster-dashboard ──────────────────────────────────────┐
-            │  cluster-dashboard-ts (userspace tailscaled, tag:svc) ─→ 127.0.0.1:8080       │
+            │  dashboard-ts (userspace tailscaled, tag:svc) ─→ 127.0.0.1:8080       │
             │  cluster-dashboard (server.py, UI, 1 h history)                              │
             └──────────── /run/cluster-agent/agent.sock (ro, group-only) ────────────────┘
             cluster-agent (native, root, read-only, collector)
@@ -21,7 +21,7 @@ the node's remaining capacity. One hour of history is kept in memory.
 | `agent.py` | every node with `services.cluster-dashboard.agent.enable` | `/proc`, cgroup v2, `podman ps/inspect`, `du` every 10 min, `systemctl show`, `ss -ltnp`, Caddy admin API (read only). Never changes anything |
 | collector | the node with `services.cluster-dashboard.enable` | the local agent also pulls every peer listed by `tailscale status` |
 | `app/` | container `cluster-dashboard` | stdlib Python on the pinned `python:3.13-alpine`; only the agent socket is mounted |
-| sidecar | container `cluster-dashboard-ts` | `tailscale/tailscale` in userspace mode, no capabilities, in the dashboard's netns |
+| sidecar | container `dashboard-ts` | `tailscale/tailscale` in userspace mode, no capabilities, in the dashboard's netns |
 
 The sidecar joins the operator's **Tailscale** tailnet, not the Headscale cluster
 tailnet, so the dashboard is reachable from operator devices while nothing else in
@@ -78,7 +78,7 @@ ssh -L 3010:127.0.0.1:3010 kagoya_vps1   # then http://127.0.0.1:3010/
    ```
 
    It is used only while the node is logged out (`TS_AUTH_ONCE`); the node state
-   then persists in `/var/lib/cluster-dashboard/tailscale` and tagged devices do not
+   then persists in `/var/lib/dashboard/tailscale` and tagged devices do not
    expire. Once it is registered, set `services.cluster-dashboard.tailscale.authKey =
    false`, deploy, then remove the spent key from secrets.yaml. If that directory
    is lost, put a new key in and set it back to true.

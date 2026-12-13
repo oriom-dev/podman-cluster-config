@@ -19,7 +19,7 @@ in
     # need IPv6 on the Podman network (netavark would then turn on host-wide IPv6
     # forwarding, which stops this host accepting router advertisements). The
     # container runs with --network=none and still logs the real client address.
-    # This is a deliberate public listener outside cluster.containerPolicy, which
+    # This is a deliberate public listener outside oriom.containerPolicy, which
     # only checks published ports; the exception is reviewed here, next to the
     # firewall rule.
     systemd.sockets.${unit} = {

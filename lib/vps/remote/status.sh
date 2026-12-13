@@ -25,5 +25,5 @@ else
 fi
 nixos-version --json
 systemctl show mosimo-pds mosimo-bsaf mosimo-bsaf-publisher \
-  podman-cluster-hello podman-jpost-api podman-mc-whitelist-db podman-mc-whitelist-auth \
+  podman-hello podman-jpost-api podman-mc-whitelist-db podman-mc-whitelist-auth \
   --property=Id,ActiveState,SubState,NRestarts,ExecStart

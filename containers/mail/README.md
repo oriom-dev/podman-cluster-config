@@ -177,7 +177,7 @@ listener is on the host's loopback); in userspace mode tailscaled adds no interf
 route or firewall rule, and picks a random WireGuard port (`--port=0`). URLs Stalwart writes into responses
 (login/OAuth, JMAP session) use the tailnet name on that listener and
 `https://mail.oriom.dev` on 8180. The host's own tailscaled (Headscale) and its ACL are
-not involved. About 25–40 MB of memory (cluster-dashboard-ts uses about 26 MB; limit
+not involved. About 25–40 MB of memory (dashboard-ts uses about 26 MB; limit
 192 MB).
 
 1. Tailscale admin console, Access controls (policy file). The same entries as

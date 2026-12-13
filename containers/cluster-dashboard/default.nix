@@ -15,7 +15,7 @@ let
   cfg = config.services.cluster-dashboard;
   agentPort = 9925;
   uiPort = 3010;
-  # Not /run/cluster-dashboard: oci-containers owns that as the container's RuntimeDirectory
+  # Not /run/dashboard: oci-containers owns that as the container's RuntimeDirectory
   # and systemd recreates it (deleting the socket) whenever the container restarts.
   # switch-to-configuration never restarts a changed .socket unit, so moving the socket
   # also needs a new unit name (cluster-agent replaced cluster-dashboard-agent).
@@ -60,7 +60,7 @@ in
       };
       hostname = lib.mkOption {
         type = lib.types.str;
-        default = "cluster-dashboard";
+        default = "dashboard";
         description = "Device name of the sidecar in the Tailscale tailnet.";
       };
       tags = lib.mkOption {
@@ -74,7 +74,7 @@ in
         description = ''
           Load the auth key from the tailscale-authkey secret. Only the first login
           uses it (TS_AUTH_ONCE; the node state stays in
-          /var/lib/cluster-dashboard/tailscale). Set false once the sidecar is
+          /var/lib/dashboard/tailscale). Set false once the sidecar is
           registered and the key is removed from secrets.yaml; set true again with a
           new key to register it anew.
         '';
@@ -155,7 +155,7 @@ in
     })
 
     (lib.mkIf cfg.enable {
-      virtualisation.oci-containers.containers.cluster-dashboard = {
+      virtualisation.oci-containers.containers.dashboard = {
         image = "docker.io/library/python:3.13-alpine@sha256:1e1f6334529d1fb26a2ef619d7cffb30a7c7d7cc1cc7338ebee283a58d1aeaca";
         cmd = [ "python" "-u" "/app/server.py" ];
         # Loopback only, for `ssh -L ${toString uiPort}:127.0.0.1:${toString uiPort}`; the
@@ -181,7 +181,7 @@ in
         ];
       };
 
-      systemd.services.podman-cluster-dashboard = {
+      systemd.services.podman-dashboard = {
         requires = [ "cluster-agent.socket" ];
         after = [ "cluster-agent.socket" ];
       };
@@ -189,32 +189,51 @@ in
 
     (lib.mkIf (cfg.enable && cfg.tailscale.enable) {
       # TS_AUTHKEY for the first login only (TS_AUTH_ONCE); the node state then lives in
-      # /var/lib/cluster-dashboard/tailscale. Interactive login is not an option:
+      # /var/lib/dashboard/tailscale. Interactive login is not an option:
       # containerboot kills `tailscale up` after 60 s and the container restarts.
       sops.secrets."cluster-dashboard/tailscale-authkey" = lib.mkIf cfg.tailscale.authKey {
         sopsFile = ./secrets.yaml;
         key = lib.mkDefault "tailscale-authkey";
         format = "yaml";
         mode = "0400";
-        restartUnits = [ "podman-cluster-dashboard-ts.service" ];
+        restartUnits = [ "podman-dashboard-ts.service" ];
       };
 
-      # The secret may hold `TS_AUTHKEY=tskey-auth-...` or the bare key; podman's env
-      # file needs the first form.
-      systemd.services.podman-cluster-dashboard-ts.preStart = lib.mkIf cfg.tailscale.authKey (lib.mkBefore ''
-        install -d -m 0700 /run/cluster-dashboard-ts
-        umask 077
-        secret=${config.sops.secrets."cluster-dashboard/tailscale-authkey".path}
-        if grep -q '^TS_AUTHKEY=' "$secret"; then
-          cp "$secret" /run/cluster-dashboard-ts/env
-        else
-          printf 'TS_AUTHKEY=%s\n' "$(tr -d '\r\n' < "$secret")" > /run/cluster-dashboard-ts/env
-        fi
-      '');
+      systemd.services.podman-dashboard-ts = {
+        # The sidecar lives in the dashboard's namespace and must follow its restarts.
+        partOf = [ "podman-dashboard.service" ];
+        preStart = lib.mkMerge [
+          # One-time move of the node state from the old name (cluster-dashboard-ts,
+          # /var/lib/cluster-dashboard), so the node stays registered. Runs while the
+          # new directory is still empty (tmpfiles creates it at activation).
+          (lib.mkOrder 400 ''
+            old=/var/lib/cluster-dashboard/tailscale
+            new=/var/lib/dashboard/tailscale
+            if [ -d "$old" ] && [ -z "$(ls -A "$new" 2>/dev/null)" ]; then
+              install -d -m 0700 /var/lib/dashboard
+              rm -rf "$new"
+              mv "$old" "$new"
+              rmdir /var/lib/cluster-dashboard 2>/dev/null || true
+            fi
+          '')
+          # The secret may hold `TS_AUTHKEY=tskey-auth-...` or the bare key; podman's
+          # env file needs the first form.
+          (lib.mkIf cfg.tailscale.authKey (lib.mkBefore ''
+            install -d -m 0700 /run/dashboard-ts
+            umask 077
+            secret=${config.sops.secrets."cluster-dashboard/tailscale-authkey".path}
+            if grep -q '^TS_AUTHKEY=' "$secret"; then
+              cp "$secret" /run/dashboard-ts/env
+            else
+              printf 'TS_AUTHKEY=%s\n' "$(tr -d '\r\n' < "$secret")" > /run/dashboard-ts/env
+            fi
+          ''))
+        ];
+      };
 
-      virtualisation.oci-containers.containers.cluster-dashboard-ts = {
+      virtualisation.oci-containers.containers.dashboard-ts = {
         image = "docker.io/tailscale/tailscale:v1.106.4@sha256:f35eb2bb8142b452a8f3bd04b163406200c3a28cb11437b539efdec9bad23a9c";
-        dependsOn = [ "cluster-dashboard" ];
+        dependsOn = [ "dashboard" ];
         environment = {
           TS_HOSTNAME = cfg.tailscale.hostname;
           TS_USERSPACE = "true";
@@ -224,15 +243,15 @@ in
           TS_SERVE_CONFIG = "/config/serve.json";
           TS_EXTRA_ARGS = "--advertise-tags=${lib.concatStringsSep "," cfg.tailscale.tags}";
         };
-        environmentFiles = lib.optional cfg.tailscale.authKey "/run/cluster-dashboard-ts/env";
+        environmentFiles = lib.optional cfg.tailscale.authKey "/run/dashboard-ts/env";
         volumes = [
-          "/var/lib/cluster-dashboard/tailscale:/var/lib/tailscale"
+          "/var/lib/dashboard/tailscale:/var/lib/tailscale"
           "${serveConfig}:/config:ro"
         ];
         extraOptions = [
           # The dashboard's own namespace: separate from the host and from Headscale's
           # tailscale0. Userspace networking needs no TUN device or capabilities.
-          "--network=container:cluster-dashboard"
+          "--network=container:dashboard"
           "--read-only"
           "--tmpfs=/tmp:size=16m"
           "--cap-drop=ALL"
@@ -244,12 +263,9 @@ in
         ];
       };
 
-      # The sidecar lives in the dashboard's namespace and must follow its restarts.
-      systemd.services.podman-cluster-dashboard-ts.partOf = [ "podman-cluster-dashboard.service" ];
-
       systemd.tmpfiles.rules = [
-        "d /var/lib/cluster-dashboard 0700 root root -"
-        "d /var/lib/cluster-dashboard/tailscale 0700 root root -"
+        "d /var/lib/dashboard 0700 root root -"
+        "d /var/lib/dashboard/tailscale 0700 root root -"
       ];
     })
   ];

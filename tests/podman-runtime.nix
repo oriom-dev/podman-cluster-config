@@ -123,7 +123,7 @@ pkgs.testers.runNixOSTest {
         extraOptions = common ++ [ "--network=none" "--read-only" ];
       };
     };
-    cluster.containerPolicy.publicPortContainers = [ "public" ];
+    oriom.containerPolicy.publicPortContainers = [ "public" ];
     # 18080 is opened only to show that the loopback binding alone keeps it private.
     networking.firewall.allowedTCPPorts = [ openPort 18080 ];
     systemd.services.host-open = hostListener openPort;
