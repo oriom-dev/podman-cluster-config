@@ -27,7 +27,7 @@ repo=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 headscale_ssh \
   "sudo -n headscale preauthkeys create --tags $tag --expiration 10m -o json-line" |
   sed -n 's/.*"key":"\([^"]*\)".*/\1/p' |
-  ssh -o BatchMode=yes "$@" "$target" "
+  ssh -o BatchMode=yes "$SSH_KEX_OPTION" "$@" "$target" "
     set -eu
     umask 077
     f=\$(mktemp)

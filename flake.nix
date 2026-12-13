@@ -246,6 +246,12 @@
           inherit (nixpkgs) lib;
           inherit inputs;
         };
+        # modules/ssh.nix: post-quantum key exchanges only on sshd and the ssh client,
+        # the ML-DSA-44 + Ed25519 host key (2 QEMU VMs; needs KVM; a few minutes).
+        ssh = import ./tests/ssh.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+        };
         # containers/kanidm behind Caddy: OIDC discovery, authorization code with
         # PKCE, service-account API tokens, online backup (1 QEMU VM; needs KVM).
         kanidm = import ./tests/kanidm.nix {

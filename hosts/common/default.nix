@@ -3,6 +3,7 @@
   imports = [
     ../../modules/container-policy.nix
     ../../modules/nix-generation-gc.nix
+    ../../modules/ssh.nix
     ../../modules/tailscale-watchdog.nix
   ];
 

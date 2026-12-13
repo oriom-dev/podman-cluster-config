@@ -11,7 +11,7 @@ Host home-desktop 100.64.*
   User operator
   UserKnownHostsFile REPO/nodes/known_hosts
   StrictHostKeyChecking yes
-  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512
+  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com
   # The owner's ML-DSA-44+Ed25519 key in the WSL ssh-agent (nodes/README.md):
   ProxyCommand REPO/bin/win-agent-bridge.sh tailnet %h %p
   IdentityFile ~/.ssh/id_mldsa44_ed25519.pub
@@ -29,3 +29,4 @@ Host kagoya-vps
   HostKeyAlias kagoya-vps
   UserKnownHostsFile REPO/nodes/known_hosts
   StrictHostKeyChecking yes
+  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com

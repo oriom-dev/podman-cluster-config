@@ -2,6 +2,10 @@
 # private key ever leaves it, and none is backed up: a broken node is rebuilt.
 #
 #   /etc/ssh/ssh_host_ed25519_key   0600  sshd host key (known_hosts)
+#   /etc/ssh/ssh_host_mldsa44_ed25519_key  0600  ML-DSA-44 + Ed25519 host key
+#                                   (modules/ssh.nix); not in the bundle, so registered
+#                                   fingerprints stay valid; pinned after a login
+#                                   checked with the Ed25519 key
 #   /var/lib/sops-nix/key.txt       0400  post-quantum age identity, secrets holders only
 #   /var/lib/node-identity/bundle.json  0644  public registration bundle
 #
@@ -29,7 +33,10 @@ in
   };
 
   config = {
-    services.openssh.hostKeys = [{ type = "ed25519"; path = "/etc/ssh/ssh_host_ed25519_key"; }];
+    services.openssh.hostKeys = [
+      { type = "ed25519"; path = "/etc/ssh/ssh_host_ed25519_key"; }
+      { type = "mldsa44-ed25519"; path = "/etc/ssh/ssh_host_mldsa44_ed25519_key"; }
+    ];
     # The key is made below, after the node knows its name; not by sshd-keygen.
     services.openssh.generateHostKeys = false;
 
@@ -92,6 +99,12 @@ in
         chmod 0600 /etc/ssh/ssh_host_ed25519_key
         chmod 0644 /etc/ssh/ssh_host_ed25519_key.pub
         ssh_pub=$(cut -d ' ' -f 1,2 /etc/ssh/ssh_host_ed25519_key.pub)
+        pq_host_key=/etc/ssh/ssh_host_mldsa44_ed25519_key
+        if [ ! -s "$pq_host_key" ]; then
+          ssh-keygen -q -t mldsa44-ed25519 -N "" -C "$name" -f "$pq_host_key"
+        fi
+        chmod 0600 "$pq_host_key"
+        chmod 0644 "$pq_host_key.pub"
 
         age_recipient=""
         if [ "$holder" = 1 ]; then

@@ -12,7 +12,8 @@
 #   - the node joins with the one-time key from KVP as tag:pending, refuses nothing
 #     else, and a reboot keeps keys, fingerprint and tailnet membership
 #   - admin (tag:admin) logs in over the tailnet with an ML-DSA-44+Ed25519 key and
-#     ML-KEM key exchange; the node (tag:pending) cannot reach admin; SSH is closed
+#     ML-KEM key exchange, sees the node's ML-DSA-44+Ed25519 host key when it asks,
+#     and a classical key exchange is refused; the node (tag:pending) cannot reach admin; SSH is closed
 #     outside the tailnet
 #   - the blank data disk becomes btrfs, is not reformatted later, and snapper keeps
 #     restorable snapshots within the configured limits
@@ -248,6 +249,17 @@ pkgs.testers.runNixOSTest {
         # The host key the admin saw is the one in the bundle.
         seen = admin.succeed(f"ssh-keygen -F {node_ip} | grep -v '^#' | cut -d ' ' -f 2,3").strip()
         t.assertEqual(seen, bundle["ssh_host_key"])
+        # The ML-DSA-44 + Ed25519 host key (not in the bundle), for a client that
+        # asks for it; and no classical key exchange (modules/ssh.nix).
+        node.succeed("test \"$(stat -c %a /etc/ssh/ssh_host_mldsa44_ed25519_key)\" = 600")
+        out = admin.succeed(
+            f"ssh -v -i /root/id -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
+            f"-o HostKeyAlgorithms=ssh-mldsa44-ed25519 operator@{node_ip} true 2>&1")
+        t.assertIn("kex: host key algorithm: ssh-mldsa44-ed25519", out)
+        out = admin.fail(
+            f"ssh -F /dev/null -i /root/id -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "
+            f"-o KexAlgorithms=curve25519-sha256 operator@{node_ip} true 2>&1")
+        t.assertIn("no matching key exchange method found", out)
         # tag:pending may open nothing: not even the admin's SSH.
         admin.succeed(f"systemd-run --unit=probe socat TCP4-LISTEN:2222,bind={admin_ip},fork SYSTEM:'echo open'")
         admin.wait_for_open_port(2222, addr=admin_ip)

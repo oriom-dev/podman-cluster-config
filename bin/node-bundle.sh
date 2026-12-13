@@ -18,8 +18,10 @@ ssh_config=$repo/nodes/ssh_config
 
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 # A first contact: the host key is not known yet. It is pinned from the bundle
-# below, and the bundle is checked against the console by the owner.
+# below, and the bundle is checked against the console by the owner. Ed25519: the
+# bundle holds that key (the node's ML-DSA host key is pinned after registration).
 ssh -F "$ssh_config" -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$tmp/known_hosts" \
+  -o HostKeyAlgorithms=ssh-ed25519 \
   "operator@$ip" cat /var/lib/node-identity/bundle.json > "$tmp/bundle.json"
 
 seen=$(cut -d ' ' -f 2,3 "$tmp/known_hosts" | sort -u)

@@ -29,7 +29,7 @@ cleanup() { ssh -S "$sock" -O exit "$target" 2>/dev/null || true; }
 trap cleanup EXIT
 
 note "SSH tunnel to $target (127.0.0.1:$port -> 127.0.0.1:8180)"
-ssh -M -S "$sock" -fNT -o ExitOnForwardFailure=yes \
+ssh -M -S "$sock" -fNT -o ExitOnForwardFailure=yes "$SSH_KEX_OPTION" \
   -L "127.0.0.1:$port:127.0.0.1:8180" "$target"
 
 python3 "$REPO_ROOT/lib/mail/jmap-setup.py" --url "http://127.0.0.1:$port" "$@"

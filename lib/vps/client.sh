@@ -15,6 +15,8 @@ readonly RESULT_LINK="$BUILD_DIR/kagoya-vps"
 VPS_TARGET=
 NIX_SSH_OPTIONS=
 SSH_OPTIONS=()
+# shellcheck source=bin/lib/ssh-kex.sh
+. "$REPO_ROOT/bin/lib/ssh-kex.sh"
 
 fail() {
   printf 'error: %s\n' "$*" >&2
@@ -80,9 +82,10 @@ configure_vps() {
   [[ $# -ge 1 && $1 != -* ]] || fail 'missing SSH target'
   VPS_TARGET=$1
   shift
-  SSH_OPTIONS=("$@")
+  # The post-quantum key exchanges first: ssh keeps the first value of an option.
+  SSH_OPTIONS=("$SSH_KEX_OPTION" "$@")
   NIX_SSH_OPTIONS=
-  for option in "$@"; do
+  for option in "${SSH_OPTIONS[@]}"; do
     NIX_SSH_OPTIONS+=" $option"
   done
 }
