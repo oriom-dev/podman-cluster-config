@@ -74,12 +74,14 @@ ssh -L 3010:127.0.0.1:3010 kagoya_vps1   # then http://127.0.0.1:3010/
    deploy:
 
    ```sh
-   ./bin/secret-edit.sh cluster-dashboard   # TS_AUTHKEY=tskey-auth-...
+   ./bin/secret-edit.sh cluster-dashboard   # tailscale-authkey: tskey-auth-...
    ```
 
    It is used only while the node is logged out (`TS_AUTH_ONCE`); the node state
    then persists in `/var/lib/cluster-dashboard/tailscale` and tagged devices do not
-   expire, so the spent key can stay. If that directory is lost, issue a new key.
+   expire. Once it is registered, set `services.cluster-dashboard.tailscale.authKey =
+   false`, deploy, then remove the spent key from secrets.yaml. If that directory
+   is lost, put a new key in and set it back to true.
    Interactive login does not work: containerboot kills `tailscale up` after 60 s
    and the container restarts with a new login URL.
 

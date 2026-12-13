@@ -25,7 +25,7 @@
 #   Junk is not checked: no spam rules without Internet);
 # - jmap-setup.py moves an old "未登録" mailbox to "Unregistered": renamed when
 #   Unregistered is missing, merged (messages and keywords kept) when it exists;
-# - the Gmail copy: each received message is queued for the mail-copy-to address
+# - the Gmail copy: each received message is queued for the copy-to address
 #   with the account's address as envelope sender; the address is not in the
 #   configuration file in the Nix store;
 # - a DMARC aggregate report to postmaster@oriom.dev is parsed (management API) and
@@ -60,13 +60,13 @@ let
     openssl genpkey -algorithm ed25519 -out ed.pem
     {
       # As the README asks: a SHA-512 crypt hash, not the password.
-      echo "mail-admin-secret: '$(openssl passwd -6 test-admin-password)'"
-      echo 'mail-dkim-rsa: |'; sed 's/^/  /' rsa.pem
-      echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
+      echo "fallback-admin-hash: '$(openssl passwd -6 test-admin-password)'"
+      echo 'dkim-rsa: |'; sed 's/^/  /' rsa.pem
+      echo 'dkim-ed25519: |'; sed 's/^/  /' ed.pem
       # A block scalar on purpose: the value ends with a newline.
-      echo 'mail-copy-to: |'; echo '  ${copyTo}'
+      echo 'copy-to: |'; echo '  ${copyTo}'
       # The bare key, as the owner stored it (TS_AUTHKEY=... works too).
-      echo 'mail-admin-ts-env: tskey-auth-test-not-real'
+      echo 'tailscale-authkey: tskey-auth-test-not-real'
     } > plain.yaml
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
       --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
@@ -441,7 +441,7 @@ pkgs.testers.runNixOSTest {
 
     services.oriom-mail = {
       enable = true;
-      secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" ];
+      secrets = [ "fallback-admin-hash" "dkim-rsa" "dkim-ed25519" "copy-to" ];
       directInbound = true;
       gmailCopy.enable = true;
       certificate = {
@@ -492,7 +492,7 @@ pkgs.testers.runNixOSTest {
     sops.age.keyFile = "/var/lib/sops-test/key.txt";
     sops.age.sshKeyPaths = [ ];
     sops.gnupg.sshKeyPaths = [ ];
-    sops.secrets = lib.genAttrs [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" "mail-admin-ts-env" ]
+    sops.secrets = lib.genAttrs (map (n: "mail/${n}") [ "fallback-admin-hash" "dkim-rsa" "dkim-ed25519" "copy-to" "tailscale-authkey" ])
       (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
   };
 
@@ -736,7 +736,7 @@ pkgs.testers.runNixOSTest {
         cfgfile = mail.succeed("systemctl cat stalwart.service | grep -o '/nix/store/[^ ]*stalwart.toml' | head -1").strip()
         conf = mail.succeed(f"cat {cfgfile}")
         assert "${copyTo}" not in conf, "copy address in the Nix store"
-        assert "redirect :copy" in conf and "mail-copy-to" in conf, conf
+        assert "redirect :copy" in conf and "copy-to" in conf, conf
 
     with subtest("authenticated submission: oriom.dev locally, others to the MX queue"):
         time.sleep(1.5)
@@ -756,7 +756,7 @@ pkgs.testers.runNixOSTest {
         ss = mail.succeed("ss -ltnH")
         assert "127.0.0.1:8181" in ss and "*:8181" not in ss and "0.0.0.0:8181" not in ss, ss
         mail.wait_for_unit("podman-mail-admin-ts.service")
-        mail.succeed("test \"$(stat -c %a /run/secrets/mail-admin-ts-env)\" = 400")
+        mail.succeed("test \"$(stat -c %a /run/secrets/mail/tailscale-authkey)\" = 400")
         mail.succeed("test \"$(stat -c %a /run/mail-admin-ts/env)\" = 600")
         mail.succeed("grep -qx 'TS_AUTHKEY=tskey-auth-test-not-real' /run/mail-admin-ts/env")
         mail.wait_until_succeeds("podman exec mail-admin-ts true", timeout=60)

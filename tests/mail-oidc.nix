@@ -27,8 +27,8 @@ let
     age-keygen -o $out/key.txt 2> /dev/null
     openssl genpkey -algorithm ed25519 -out ed.pem
     {
-      echo "mail-recovery-admin: '$(printf %s test-recovery-password | argon2 "$(head -c 16 /dev/urandom | base64)" -id -t 3 -m 16 -p 1 -e)'"
-      echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
+      echo "admin-password-hash: '$(printf %s test-recovery-password | argon2 "$(head -c 16 /dev/urandom | base64)" -id -t 3 -m 16 -p 1 -e)'"
+      echo 'dkim-ed25519: |'; sed 's/^/  /' ed.pem
     } > plain.yaml
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
       --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
@@ -173,7 +173,7 @@ pkgs.testers.runNixOSTest {
     services.oriom-mail = {
       enable = true;
       version = "1";
-      secrets = [ "mail-recovery-admin" "mail-dkim-ed25519" ];
+      secrets = [ "admin-password-hash" "dkim-ed25519" ];
       directInbound = true;
       imap.enable = true;
       certificate = { cert = "${fixture}/mail.oriom.dev-cert.pem"; key = "${fixture}/mail.oriom.dev-key.pem"; };
@@ -217,7 +217,7 @@ pkgs.testers.runNixOSTest {
     sops.age.keyFile = "/var/lib/sops-test/key.txt";
     sops.age.sshKeyPaths = [ ];
     sops.gnupg.sshKeyPaths = [ ];
-    sops.secrets = lib.genAttrs [ "mail-recovery-admin" "mail-dkim-ed25519" ]
+    sops.secrets = lib.genAttrs (map (n: "mail/${n}") [ "admin-password-hash" "dkim-ed25519" ])
       (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
   };
 

@@ -54,7 +54,7 @@ BSAF を Nostr へ取り込む importer は、ルート鍵から認証局を経�
 
 | ファイル | 置き場所 |
 |---|---|
-| `nostr.pem`・`atproto.pem`（秘密鍵） | `containers/happyview/secrets.yaml` の `mosimo_importer_nostr_pem`・`mosimo_importer_atproto_pem`（sops で暗号化） |
+| `nostr.pem`・`atproto.pem`（秘密鍵） | `containers/happyview/secrets.yaml` の `nostr-key`・`atproto-key`（sops で暗号化） |
 | `identity.json`・`chain.cbor`・`roots.json`（公開） | `containers/happyview/mosimo-importer/` |
 | `revocations.cbor`（公開、認証局が署名） | `containers/happyview/mosimo-trust/`。Caddy が `/.well-known/mosimo/attest/revocations` で配信 |
 

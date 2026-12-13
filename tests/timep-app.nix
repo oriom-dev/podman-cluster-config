@@ -22,7 +22,7 @@ let
     { nativeBuildInputs = [ pkgs.age pkgs.sops ]; } ''
     mkdir -p $out
     age-keygen -o $out/key.txt 2> /dev/null
-    echo 'timep-internal-key: test-internal-key-0123456789abcdef0123456789abcdef' > plain.yaml
+    echo 'internal-key: test-internal-key-0123456789abcdef0123456789abcdef' > plain.yaml
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
       --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
   '';
@@ -76,7 +76,7 @@ pkgs.testers.runNixOSTest {
   nodes.bare = node { };
 
   nodes.full = node ({ lib, ... }: {
-    services.timep-app.secrets = [ "timep-internal-key" ];
+    services.timep-app.secrets = [ "internal-key" ];
     # sops-nix refuses a key file in the Nix store; copy it out before it runs.
     system.activationScripts.timepTestAgeKey.text =
       "install -D -m 0400 ${fixture}/key.txt /var/lib/sops-test/key.txt";
@@ -84,7 +84,7 @@ pkgs.testers.runNixOSTest {
     sops.age.keyFile = "/var/lib/sops-test/key.txt";
     sops.age.sshKeyPaths = [ ];
     sops.gnupg.sshKeyPaths = [ ];
-    sops.secrets.timep-internal-key.sopsFile = lib.mkForce "${fixture}/secrets.yaml";
+    sops.secrets."timep-app/internal-key".sopsFile = lib.mkForce "${fixture}/secrets.yaml";
   });
 
   testScript = ''
@@ -277,9 +277,9 @@ pkgs.testers.runNixOSTest {
         assert not any(v.startswith("TIMEP_INTERNAL_KEY_FILE=") for v in env(bare, "timep-app"))
 
     with subtest("full: the key reaches both containers"):
-        full.succeed("test \"$(stat -L -c '%u %a' /run/secrets/timep-internal-key)\" = '65532 400'")
+        full.succeed("test \"$(stat -L -c '%u %a' /run/secrets/timep-app/internal-key)\" = '65532 400'")
         for c in ["timep-app", "timep-ingest"]:
-            assert "TIMEP_INTERNAL_KEY_FILE=/run/secrets/timep-internal-key" in env(full, c)
+            assert "TIMEP_INTERNAL_KEY_FILE=/run/secrets/timep/internal-key" in env(full, c)
         assert "TIMEP_INGEST_URL=http://timep-app:8081/internal/ingest" in env(full, "timep-ingest")
         full.fail("journalctl -u podman-timep-app -o cat | grep -F 'TIMEP_INTERNAL_KEY_FILE が無い'")
 

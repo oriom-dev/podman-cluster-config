@@ -9,6 +9,7 @@ in
   imports = [
     ../common
     ./disko.nix
+    ./secret-renames.nix
     ../../containers/backup
     ../../containers/headscale
     ../../containers/caddy
@@ -45,7 +46,7 @@ in
   services.timep-ingest.enable = true;
   # timep web app on 127.0.0.1:3030, with the collector on its `timep` network,
   # published at https://timep.oriom.dev (CNAME to oriom.dev) by Caddy. List
-  # services.timep-app.secrets = [ "timep-internal-key" ] once it is in its secrets.yaml.
+  # services.timep-app.secrets = [ "internal-key" ] once it is in its secrets.yaml.
   services.timep-app.enable = true;
   services.timep-app.public = true;
   # Mail (Stalwart), stage 2: receives oriom.dev directly once its MX points to
@@ -53,16 +54,16 @@ in
   # OK, 2026-12-11).
   services.oriom-mail.enable = true;
   services.oriom-mail.directInbound = true;
-  services.oriom-mail.secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" "mail-recovery-admin" "client-secret" ];
+  services.oriom-mail.secrets = [ "dkim-rsa" "dkim-ed25519" "admin-password-hash" "client-secret" ];
   # No copy to the owner's Gmail (owner's decision, 2026-12-13): Gmail rate-limited the
-  # copies as unsolicited (421 UnsolicitedRateLimitError). mail-copy-to may stay in
-  # secrets.yaml and in the list above; set this to true to turn the copy back on.
+  # copies as unsolicited (421 UnsolicitedRateLimitError). To turn it back on: add
+  # copy-to (the address) to secrets.yaml and to the list above, and set this to true.
   services.oriom-mail.gmailCopy.enable = false;
-  # A regular admin account exists in Stalwart (owner, 2026-12-11). mail-admin-secret
-  # stays in secrets.yaml and in the list above: set this back to true to recover.
+  # A regular admin account exists in Stalwart (owner, 2026-12-11). 0.15 only; 1.x has
+  # no fallback admin (admin-password-hash is its recovery administrator).
   services.oriom-mail.fallbackAdmin = false;
   # Webadmin on the Tailscale tailnet (svc:mail-admin; owner's OK, 2026-12-11, tailnet
-  # only; mail-admin-ts-env is in secrets.yaml).
+  # only; tailscale-authkey is in secrets.yaml).
   services.oriom-mail.adminTailnet.enable = true;
   # IMAP for mail clients on 993, implicit TLS 1.3 only, public (owner's decision,
   # 2026-12-11). Accounts use TOTP, so only app passwords work there (README).
@@ -76,7 +77,7 @@ in
   services.oriom-mail.migration.enable = true;
   # Stalwart 1.x, stage 4 (the switch): 1.x keeps its data in /var/lib/stalwart-v1; the
   # 0.15 data in /var/lib/stalwart stays for a rollback. The recovery administrator
-  # admin takes the hash in mail-recovery-admin. Unknown oriom.dev addresses go to
+  # admin takes the hash in admin-password-hash. Unknown oriom.dev addresses go to
   # oriom, the account that holds the mail on 0.15 (README "Moving 0.15 → 1.x").
   services.oriom-mail.version = "1";
   services.oriom-mail.v1.catchAllAddress = "oriom@oriom.dev";

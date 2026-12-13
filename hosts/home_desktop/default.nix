@@ -15,6 +15,7 @@ in
     ../common
     "${modulesPath}/virtualisation/hyperv-image.nix"
     ../../containers/backup-receiver
+    ../../nodes/home-desktop/secret-renames.nix
     ../../containers/cluster-dashboard
   ];
 

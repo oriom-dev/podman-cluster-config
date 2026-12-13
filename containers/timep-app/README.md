@@ -22,14 +22,14 @@ statistics the collector (`containers/timep-ingest`) sends it.
 
 ## Secret (owner)
 
-Only `timep-internal-key` (HMAC key of the internal port, 32+ characters, e.g.
+Only `internal-key` (HMAC key of the internal port, 32+ characters, e.g.
 `openssl rand -base64 48`). The same file is mounted read-only into the app and the
-collector at `/run/secrets/timep-internal-key` (owner 65532, 0400). Without it both
+collector at `/run/secrets/timep-app/internal-key` (inside the containers `/run/secrets/timep/internal-key`) (owner 65532, 0400). Without it both
 start: the app answers 503 on 8081 and the collector keeps statistics in its outbox.
 
 1. `nix develop -c sops --config .sops.yaml containers/timep-app/secrets.yaml` and add
-   `timep-internal-key: <value>` (`.sops.yaml` already has the rule).
-2. In `hosts/kagoya_vps/default.nix`: `services.timep-app.secrets = [ "timep-internal-key" ];`
+   `internal-key: <value>` (`.sops.yaml` already has the rule).
+2. In `hosts/kagoya_vps/default.nix`: `services.timep-app.secrets = [ "internal-key" ];`
 3. Commit both and deploy. The collector then gets `TIMEP_INGEST_URL` and sends its
    outbox to the app; a changed value restarts both containers.
 

@@ -18,7 +18,8 @@ let
   stamp = "${root}/offsite-last-success";
 in
 {
-  sops.secrets.offsite_rest_password = {
+  sops.secrets."backup/rest-server-password" = {
+    key = lib.mkDefault "rest-server-password";
     sopsFile = ./secrets.yaml;
     format = "yaml";
     mode = "0400";
@@ -29,7 +30,7 @@ in
     after = [ "tailscaled.service" ];
     path = [ pkgs.restic pkgs.coreutils pkgs.bash config.services.tailscale.package ];
     environment = {
-      RESTIC_PASSWORD_FILE = config.sops.secrets.restic_password.path;
+      RESTIC_PASSWORD_FILE = config.sops.secrets."backup/repository-password".path;
       RESTIC_REST_USERNAME = user;
       RESTIC_CACHE_DIR = "/var/cache/backup-offsite";
     };
@@ -43,7 +44,7 @@ in
     };
     script = ''
       set -eu
-      RESTIC_REST_PASSWORD=$(cat ${config.sops.secrets.offsite_rest_password.path})
+      RESTIC_REST_PASSWORD=$(cat ${config.sops.secrets."backup/rest-server-password".path})
       export RESTIC_REST_PASSWORD
       now=$(date +%s)
       last=$(cat ${stamp} 2>/dev/null || echo 0)

@@ -10,11 +10,11 @@ PostgreSQL 17 backend for mc-whitelist-auth (replaced CockroachDB on 2026-11-07)
 - TLS is off: traffic never leaves the single-host bridge.
 
 ## Secrets
-- `containers/mc-whitelist-db/secrets.yaml`, key `mc-whitelist-db_env`:
+- `containers/mc-whitelist-db/secrets.yaml`, key `env`:
   `POSTGRES_PASSWORD=<password>`. Applied only when the volume is first
   initialised; to rotate, run `ALTER ROLE whitelist_auth PASSWORD '...'` and then
   update both secrets.
-- `containers/mc-whitelist-auth/secrets.yaml`, key `mc-whitelist-auth_env`:
+- `containers/mc-whitelist-auth/secrets.yaml`, key `env`:
   `DB_URL=postgresql://whitelist_auth:<same password>@mc-whitelist-db.ts.home.arpa:5432/defaultdb?sslmode=disable`
 
 The app creates its tables on start (`ensureSchema`).

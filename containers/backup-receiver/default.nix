@@ -11,12 +11,13 @@
 # Old snapshots are not pruned here (append-only forbids it, and pruning needs the
 # password). Restic deduplicates, so growth is the daily delta; prune from the
 # operator workstation when /srv/data needs space.
-{ config, ... }:
+{ config, lib, ... }:
 let
   port = 8000;
 in
 {
-  sops.secrets.restic_htpasswd = {
+  sops.secrets."backup-receiver/htpasswd" = {
+    key = lib.mkDefault "htpasswd";
     sopsFile = ./secrets.yaml;
     format = "yaml";
     owner = "restic";
@@ -31,7 +32,7 @@ in
     dataDir = "/srv/data/restic";
     appendOnly = true;
     privateRepos = true;
-    htpasswd-file = config.sops.secrets.restic_htpasswd.path;
+    htpasswd-file = config.sops.secrets."backup-receiver/htpasswd".path;
   };
 
   systemd.services.restic-rest-server.unitConfig.RequiresMountsFor = [ "/srv/data" ];

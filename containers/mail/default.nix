@@ -45,7 +45,10 @@ let
         domain "${stalwart015}/bin/stalwart" ]
       (builtins.readFile ./migrate.sh);
   };
-  sopsPath = name: config.sops.secrets.${name}.path;
+  # sops-nix names secrets per host, so each is "mail/<key>"; the key in
+  # containers/mail/secrets.yaml and the systemd credential are the bare name.
+  sopsName = name: "mail/${name}";
+  sopsPath = name: config.sops.secrets.${sopsName name}.path;
 
   certFiles =
     if cfg.certificate != null then cfg.certificate
@@ -95,8 +98,8 @@ let
   ifElse = cond: yes: no: [ { "if" = cond; "then" = yes; } { "else" = no; } ];
 
   signatures =
-    lib.optional (has "mail-dkim-rsa") "rsa-2026"
-    ++ lib.optional (has "mail-dkim-ed25519") "ed25519-2026";
+    lib.optional (has "dkim-rsa") "rsa-2026"
+    ++ lib.optional (has "dkim-ed25519") "ed25519-2026";
   signList = "[" + lib.concatMapStringsSep ", " (s: "'${s}'") signatures + "]";
   # DSNs and anything else Stalwart signs on its own (its default names these
   # signatures rsa-oriom.dev / ed25519-oriom.dev, which do not exist here).
@@ -106,11 +109,11 @@ let
     ++ lib.optional (cfg.outboundIPv6 && cfg.sourceAddresses.ipv6 != null) cfg.sourceAddresses.ipv6;
 
   # The global user script, with the Gmail copy when it is on. The address comes
-  # from the mail-copy-to secret when Stalwart loads its configuration.
+  # from the copy-to secret when Stalwart loads its configuration.
   categoriesScript =
     let
       base = builtins.readFile ./sieve/oriom-categories.sieve;
-      copy = builtins.replaceStrings [ "@COPY_TO@" ] [ (cred "mail-copy-to") ]
+      copy = builtins.replaceStrings [ "@COPY_TO@" ] [ (cred "copy-to") ]
         (builtins.readFile ./sieve/gmail-copy.sieve);
     in
     builtins.replaceStrings [ "# @gmail-copy@\n" ]
@@ -284,20 +287,20 @@ in
 
     secrets = lib.mkOption {
       type = lib.types.listOf (lib.types.enum [
-        "mail-admin-secret"
-        "mail-dkim-rsa"
-        "mail-dkim-ed25519"
-        "mail-copy-to"
+        "fallback-admin-hash"
+        "dkim-rsa"
+        "dkim-ed25519"
+        "copy-to"
         # version = "1": a hash of the recovery administrator's password (argon2id or
         # sha512-crypt); Stalwart verifies against it. Provisioning and
         # oriom-mail-migrate use one-time administrators of their own (v1.nix).
-        "mail-recovery-admin"
+        "admin-password-hash"
         # session.enable: the client secret of the Kanidm client oriom-mail (the
         # gateway's; `kanidm system oauth2 show-basic-secret oriom-mail`).
         "client-secret"
       ]);
       default = [ ];
-      example = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" ];
+      example = [ "fallback-admin-hash" "dkim-rsa" "dkim-ed25519" ];
       description = ''
         Secrets present in containers/mail/secrets.yaml (same key names). List a name
         only after the owner has added its value: sops-nix fails the host build on a
@@ -375,8 +378,8 @@ in
       default = false;
       description = ''
         Redirect a copy of every received message that is not spam to the address in
-        the mail-copy-to secret (the owner's Gmail, as insurance while moving).
-        Requires "mail-copy-to" in `secrets`. Stalwart has no SRS: the copy's
+        the copy-to secret (the owner's Gmail, as insurance while moving).
+        Requires "copy-to" in `secrets`. Stalwart has no SRS: the copy's
         envelope sender is the account's own address (README).
       '';
     };
@@ -450,7 +453,7 @@ in
       type = lib.types.bool;
       default = true;
       description = ''
-        The `admin` fallback account from the mail-admin-secret secret. Turn off once
+        The `admin` fallback account from the fallback-admin-hash secret. Turn off once
         a regular administrator account exists in Stalwart's directory (README).
       '';
     };
@@ -459,7 +462,7 @@ in
       enable = lib.mkEnableOption ''
         the webadmin and management API on the operator's Tailscale tailnet, through a
         Tailscale Service hosted by a userspace tailscaled sidecar (as for
-        cluster-dashboard). Needs the mail-admin-ts-env secret (TS_AUTHKEY=...)'';
+        cluster-dashboard). Needs the tailscale-authkey secret (TS_AUTHKEY=...)'';
       service = lib.mkOption {
         type = lib.types.strMatching "svc:[a-z0-9-]+";
         default = "svc:mail-admin";
@@ -484,6 +487,16 @@ in
         type = lib.types.port;
         default = 8181;
         description = "Loopback port of Stalwart's admin HTTP listener (the sidecar's only upstream).";
+      };
+      authKey = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Load the auth key from the tailscale-authkey secret. Only the first login
+          uses it (TS_AUTH_ONCE; the node state stays in /var/lib/mail-admin-ts). Set
+          false once the sidecar is registered and the key is removed from
+          secrets.yaml; set true again with a new key to register it anew.
+        '';
       };
     };
 
@@ -667,9 +680,9 @@ in
           # not Stalwart's default names (rsa-oriom.dev, which do not exist here).
           sieve.trusted.sign = ownSign;
 
-          authentication.fallback-admin = lib.mkIf (has "mail-admin-secret" && cfg.fallbackAdmin) {
+          authentication.fallback-admin = lib.mkIf (has "fallback-admin-hash" && cfg.fallbackAdmin) {
             user = "admin";
-            secret = cred "mail-admin-secret";
+            secret = cred "fallback-admin-hash";
           };
 
           # A domain or address not found is remembered for a minute only (Stalwart's
@@ -757,23 +770,23 @@ in
           };
 
           signature = lib.mkMerge [
-            (lib.mkIf (has "mail-dkim-rsa") {
+            (lib.mkIf (has "dkim-rsa") {
               "rsa-2026" = {
                 algorithm = "rsa-sha256";
                 domain = domain;
                 selector = cfg.dkimSelectors.rsa;
-                private-key = cred "mail-dkim-rsa";
+                private-key = cred "dkim-rsa";
                 headers = dkimHeaders;
                 canonicalization = "relaxed/relaxed";
                 report = false;
               };
             })
-            (lib.mkIf (has "mail-dkim-ed25519") {
+            (lib.mkIf (has "dkim-ed25519") {
               "ed25519-2026" = {
                 algorithm = "ed25519-sha256";
                 domain = domain;
                 selector = cfg.dkimSelectors.ed25519;
-                private-key = cred "mail-dkim-ed25519";
+                private-key = cred "dkim-ed25519";
                 headers = dkimHeaders;
                 canonicalization = "relaxed/relaxed";
                 report = false;
@@ -793,19 +806,21 @@ in
       ++ lib.optionals cfg.migration.enable [ migrateTool pkgs.stalwart-vandelay cfg.v1.cliPackage ];
 
       assertions = [ {
-        assertion = cfg.gmailCopy.enable -> has "mail-copy-to";
-        message = "services.oriom-mail.gmailCopy needs \"mail-copy-to\" in services.oriom-mail.secrets.";
+        assertion = cfg.gmailCopy.enable -> has "copy-to";
+        message = "services.oriom-mail.gmailCopy needs \"copy-to\" in services.oriom-mail.secrets.";
       } ];
 
-      sops.secrets = lib.genAttrs cfg.secrets (_: {
+      sops.secrets = lib.listToAttrs (map (name: lib.nameValuePair (sopsName name) {
         sopsFile = ./secrets.yaml;
+        key = lib.mkDefault name;
         format = "yaml";
         mode = "0400"; # read by systemd (LoadCredential) as root
         restartUnits = [ "stalwart.service" ];
-      }) // lib.optionalAttrs ts.enable {
+      }) cfg.secrets) // lib.optionalAttrs (ts.enable && ts.authKey) {
         # Tailnet webadmin sidecar (see adminTailnet): TS_AUTHKEY=... for podman.
-        mail-admin-ts-env = {
+        ${sopsName "tailscale-authkey"} = {
           sopsFile = ./secrets.yaml;
+          key = lib.mkDefault "tailscale-authkey";
           format = "yaml";
           mode = "0400";
           restartUnits = [ "podman-mail-admin-ts.service" ];
@@ -864,8 +879,8 @@ in
           TS_TAILSCALED_EXTRA_ARGS = "--port=0";
           TS_LOCAL_ADDR_PORT = "127.0.0.1:9002";
         };
-        # Written by preStart below from the mail-admin-ts-env secret.
-        environmentFiles = [ "/run/mail-admin-ts/env" ];
+        # Written by preStart below from the tailscale-authkey secret.
+        environmentFiles = lib.optional ts.authKey "/run/mail-admin-ts/env";
         volumes = [
           "/var/lib/mail-admin-ts:/var/lib/tailscale"
           "${adminServe}:/config:ro"
@@ -892,16 +907,16 @@ in
         # The secret may hold `TS_AUTHKEY=tskey-auth-...` or the bare key; podman's
         # env file needs the first form (a bare key would be read as a variable name
         # and tailscaled would fall back to an interactive login).
-        preStart = lib.mkBefore ''
+        preStart = lib.mkIf ts.authKey (lib.mkBefore ''
           install -d -m 0700 /run/mail-admin-ts
           umask 077
-          secret=${config.sops.secrets.mail-admin-ts-env.path}
+          secret=${sopsPath "tailscale-authkey"}
           if grep -q '^TS_AUTHKEY=' "$secret"; then
             cp "$secret" /run/mail-admin-ts/env
           else
             printf 'TS_AUTHKEY=%s\n' "$(tr -d '\r\n' < "$secret")" > /run/mail-admin-ts/env
           fi
-        '';
+        '');
       };
 
       systemd.tmpfiles.rules = lib.mkIf ts.enable [

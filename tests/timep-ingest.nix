@@ -22,15 +22,15 @@ let
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
       -keyout client.key -out client.pem -days 3650 -subj /CN=timep-ingest-test 2> /dev/null
     {
-      echo 'ODPT_CONSUMER_KEY: test-odpt-consumer-key'
-      echo 'CF_STATS_TOKEN: test-stats-token-0123456789abcdef0123456789abcdef'
-      echo 'timep-client-cert: |'
-      sed 's/^/  /' client.pem
-      echo 'timep-client-key: |'
+      echo 'odpt-consumer-key: test-odpt-consumer-key'
+      echo 'stats-token: test-stats-token-0123456789abcdef0123456789abcdef'
+      echo 'client-key: |'
       sed 's/^/  /' client.key
     } > plain.yaml
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
       --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
+    # The certificate is public: a plain file (clientCertificate), not in sops.
+    cp client.pem $out/client.pem
   '';
 
   node = extra: { config, ... }: {
@@ -54,12 +54,8 @@ pkgs.testers.runNixOSTest {
   nodes.bare = node { };
 
   nodes.full = node ({ lib, ... }: {
-    services.timep-ingest.secrets = [
-      "ODPT_CONSUMER_KEY"
-      "CF_STATS_TOKEN"
-      "timep-client-cert"
-      "timep-client-key"
-    ];
+    services.timep-ingest.secrets = [ "odpt-consumer-key" "stats-token" "client-key" ];
+    services.timep-ingest.clientCertificate = "${fixture}/client.pem";
     # sops-nix refuses a key file in the Nix store; copy it out before it runs.
     system.activationScripts.timepTestAgeKey.text =
       "install -D -m 0400 ${fixture}/key.txt /var/lib/sops-test/key.txt";
@@ -68,7 +64,7 @@ pkgs.testers.runNixOSTest {
     sops.age.sshKeyPaths = [ ];
     sops.gnupg.sshKeyPaths = [ ];
     sops.secrets = lib.genAttrs
-      [ "ODPT_CONSUMER_KEY" "CF_STATS_TOKEN" "timep-client-cert" "timep-client-key" ]
+      (map (n: "timep-ingest/${n}") [ "odpt-consumer-key" "stats-token" "client-key" ])
       (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
     # No source is "major" with these off, so health depends only on status.json.
     virtualisation.oci-containers.containers.timep-ingest.environment = {
@@ -138,8 +134,7 @@ pkgs.testers.runNixOSTest {
         bare.succeed("test \"$(${podman} inspect timep-ingest --format '{{.State.Running}}')\" = true")
 
     with subtest("full: secrets reach the collector"):
-        full.succeed("test \"$(stat -L -c '%u %a' /run/secrets/timep-client-cert)\" = '65532 400'")
-        full.succeed("test \"$(stat -L -c '%u %a' /run/secrets/timep-client-key)\" = '65532 400'")
+        full.succeed("test \"$(stat -L -c '%u %a' /run/secrets/timep-ingest/client-key)\" = '65532 400'")
         full.succeed("test \"$(stat -L -c '%u %a' /run/secrets/rendered/timep-ingest.env)\" = '0 400'")
         line = start_line(full)
         print(line)

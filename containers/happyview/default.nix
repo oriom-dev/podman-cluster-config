@@ -16,23 +16,27 @@ in
 
   config = lib.mkIf cfg.enable {
     sops.secrets = {
-      happyview_session_secret = {
+      "happyview/session-secret" = {
+        key = lib.mkDefault "session-secret";
         sopsFile = ./secrets.yaml;
         format = "yaml";
       };
-      happyview_token_encryption_key = {
+      "happyview/token-encryption-key" = {
+        key = lib.mkDefault "token-encryption-key";
         sopsFile = ./secrets.yaml;
         format = "yaml";
       };
       # The BSAF importer's two signing keys (PKCS#8 PEM, written by `mosimo-ca credentials`;
       # sd_2607 appview/bsaf/PUBLISHER.md "Key placement"). Only these leaf keys are here: root,
       # CA and PLC rotation keys stay offline in sd_2607 ca/keys.
-      mosimo_importer_nostr_pem = {
+      "happyview/nostr-key" = {
+        key = lib.mkDefault "nostr-key";
         sopsFile = ./secrets.yaml;
         format = "yaml";
         restartUnits = [ "mosimo-bsaf-publisher.service" ];
       };
-      mosimo_importer_atproto_pem = {
+      "happyview/atproto-key" = {
+        key = lib.mkDefault "atproto-key";
         sopsFile = ./secrets.yaml;
         format = "yaml";
         restartUnits = [ "mosimo-bsaf-publisher.service" ];
@@ -40,8 +44,8 @@ in
     };
     sops.templates."happyview.env" = {
       content = ''
-        SESSION_SECRET=${config.sops.placeholder.happyview_session_secret}
-        TOKEN_ENCRYPTION_KEY=${config.sops.placeholder.happyview_token_encryption_key}
+        SESSION_SECRET=${config.sops.placeholder."happyview/session-secret"}
+        TOKEN_ENCRYPTION_KEY=${config.sops.placeholder."happyview/token-encryption-key"}
       '';
       # The container reads this file only at start; without this a rotated secret
       # stays inactive until an unrelated restart.
@@ -77,8 +81,8 @@ in
         identityFile = ./mosimo-importer/identity.json;
         chainFile = ./mosimo-importer/chain.cbor;
         trustFile = ./mosimo-importer/roots.json;
-        nostrKeyFile = config.sops.secrets.mosimo_importer_nostr_pem.path;
-        atprotoKeyFile = config.sops.secrets.mosimo_importer_atproto_pem.path;
+        nostrKeyFile = config.sops.secrets."happyview/nostr-key".path;
+        atprotoKeyFile = config.sops.secrets."happyview/atproto-key".path;
         relayUrl = "wss://pds.oriom.dev";
       };
     };

@@ -21,7 +21,7 @@
 # Secrets stay out of the store and the plan: certificate, key and DKIM keys are File
 # secrets that Stalwart reads from its credentials directory; the Gmail copy address is
 # put into the Sieve script by the provisioning script, from its own credential.
-# Administration: the recovery administrator `admin`. mail-recovery-admin holds only a
+# Administration: the recovery administrator `admin`. admin-password-hash holds only a
 # hash of its password (argon2id or sha512-crypt; Stalwart verifies against it), so no
 # password of it is on the host; nothing here signs in with it.
 { config, lib, pkgs, ... }:
@@ -105,7 +105,7 @@ let
     stage = "active";
   };
 
-  # The global user script; @COPY_TO@ is replaced at provisioning time (mail-copy-to).
+  # The global user script; @COPY_TO@ is replaced at provisioning time (copy-to).
   categoriesScript =
     builtins.replaceStrings [ "# @gmail-copy@\n" ]
       [ (if cfg.gmailCopy.enable then builtins.readFile ./sieve/gmail-copy.sieve else "") ]
@@ -283,10 +283,10 @@ let
     # DKIM keys of oriom.dev. Stalwart signs authenticated mail from a local domain
     # with that domain's keys (MtaStageData.dkimSignDomain, its default).
     (reconcile "DkimSignature" [ "selector" ] (
-      lib.optionalAttrs (has "mail-dkim-rsa") {
-        dkim-rsa = dkim "Dkim1RsaSha256" "mail-dkim-rsa" cfg.dkimSelectors.rsa;
-      } // lib.optionalAttrs (has "mail-dkim-ed25519") {
-        dkim-ed25519 = dkim "Dkim1Ed25519Sha256" "mail-dkim-ed25519" cfg.dkimSelectors.ed25519;
+      lib.optionalAttrs (has "dkim-rsa") {
+        dkim-rsa = dkim "Dkim1RsaSha256" "dkim-rsa" cfg.dkimSelectors.rsa;
+      } // lib.optionalAttrs (has "dkim-ed25519") {
+        dkim-ed25519 = dkim "Dkim1Ed25519Sha256" "dkim-ed25519" cfg.dkimSelectors.ed25519;
       }))
 
   ] ++ lib.optionals ts.enable [
@@ -347,7 +347,7 @@ let
     (lib.concatMapStringsSep "\n" builtins.toJSON (plan ++ v1.extraPlan) + "\n");
 
   # Applies the plan to the recovery-mode Stalwart on 127.0.0.1:<provisionPort>, with
-  # the Gmail copy address filled in (credential mail-copy-to). The one-time password of
+  # the Gmail copy address filled in (credential copy-to). The one-time password of
   # its administrator comes in STALWART_PASSWORD.
   applyPlan = pkgs.writeShellScript "stalwart-apply-plan" ''
     set -eu
@@ -356,7 +356,7 @@ let
     plan=$(${pkgs.coreutils}/bin/mktemp)
     trap '${pkgs.coreutils}/bin/rm -f "$plan"' EXIT
     copyto=
-    if [ -e "$creds/mail-copy-to" ]; then copyto=$(${pkgs.coreutils}/bin/tr -d '\r\n' < "$creds/mail-copy-to"); fi
+    if [ -e "$creds/copy-to" ]; then copyto=$(${pkgs.coreutils}/bin/tr -d '\r\n' < "$creds/copy-to"); fi
     ${pkgs.jq}/bin/jq -c --arg copyto "$copyto" \
       'walk(if type == "string" then gsub("@COPY_TO@"; $copyto) else . end)' \
       ${planFile} > "$plan"
@@ -413,7 +413,7 @@ let
     echo "configuration applied"
   '';
 
-  # The main process. The recovery administrator from mail-recovery-admin, which must be
+  # The main process. The recovery administrator from admin-password-hash, which must be
   # a hash (Stalwart compares a value that is not one as plain text). In maintenance
   # (credential oriom-mail-maintenance, oriom-mail-migrate): recovery mode with that
   # one-time password instead.
@@ -427,11 +427,11 @@ let
       export STALWART_RECOVERY_ADMIN
       ${recoveryMode}
     else
-      hash=$(tr -d '\r\n' < "$CREDENTIALS_DIRECTORY/mail-recovery-admin")
+      hash=$(tr -d '\r\n' < "$CREDENTIALS_DIRECTORY/admin-password-hash")
       case "$hash" in
         '$argon2'*|'$6$'*|'$5$'*|'$2b$'*|'$2y$'*|'$pbkdf2'*|'$scrypt'*) ;;
         *)
-          echo "mail-recovery-admin is not a password hash (argon2id or sha512-crypt; README, Stalwart 1.x)" >&2
+          echo "admin-password-hash is not a password hash (argon2id or sha512-crypt; README, Stalwart 1.x)" >&2
           exit 1
           ;;
       esac
@@ -444,15 +444,15 @@ let
   credentials = {
     tls-cert = certFiles.cert;
     tls-key = certFiles.key;
-  } // lib.genAttrs cfg.secrets (name: config.sops.secrets.${name}.path);
+  } // lib.genAttrs cfg.secrets (name: config.sops.secrets."mail/${name}".path);
   loadCredential = lib.mapAttrsToList (k: v: "${k}:${v}") credentials;
 in
 {
   config = lib.mkIf (cfg.enable && cfg.version == "1") {
     assertions = [
       {
-        assertion = has "mail-recovery-admin";
-        message = "services.oriom-mail.version = \"1\" needs \"mail-recovery-admin\" in services.oriom-mail.secrets (a hash of the recovery administrator's password: argon2id or sha512-crypt).";
+        assertion = has "admin-password-hash";
+        message = "services.oriom-mail.version = \"1\" needs \"admin-password-hash\" in services.oriom-mail.secrets (a hash of the recovery administrator's password: argon2id or sha512-crypt).";
       }
       {
         assertion = cfg.directInbound;

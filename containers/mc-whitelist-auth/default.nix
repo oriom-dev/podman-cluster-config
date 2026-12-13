@@ -16,12 +16,21 @@ in
 {
   imports = [ ../mc-whitelist-db ];
 
-  options.services.mc-whitelist-auth.enable = lib.mkEnableOption "Minecraft whitelist authentication";
+  options.services.mc-whitelist-auth = {
+    enable = lib.mkEnableOption "Minecraft whitelist authentication";
+    # Not secret: a plain setting. While null, the value comes from the env secret.
+    googleClientId = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "GOOGLE_CLIENT_ID: the Google OAuth client ID (its secret stays in secrets.yaml).";
+    };
+  };
 
   config = lib.mkIf cfg.enable {
     services.mc-whitelist-db.enable = true;
 
-    sops.secrets.mc-whitelist-auth_env = {
+    sops.secrets."mc-whitelist-auth/env" = {
+      key = lib.mkDefault "env";
       sopsFile = ./secrets.yaml;
       format = "yaml";
       mode = "0400";
@@ -36,8 +45,12 @@ in
         PORT = "3000";
         PUBLIC_BASE_URL = "https://mc.oriom.dev";
         BETTER_AUTH_URL = "https://mc.oriom.dev";
+      } // lib.optionalAttrs (cfg.googleClientId != null) {
+        GOOGLE_CLIENT_ID = cfg.googleClientId;
       };
-      environmentFiles = [ config.sops.secrets.mc-whitelist-auth_env.path ];
+      # Secret: DB_URL (holds the database password), BETTER_AUTH_SECRET,
+      # GOOGLE_CLIENT_SECRET, AUTHZ_API_TOKEN, ADMIN_EMAIL_ALLOWLIST.
+      environmentFiles = [ config.sops.secrets."mc-whitelist-auth/env".path ];
       ports = [ "127.0.0.1:3003:3000" ];
       extraOptions = [
         "--init"

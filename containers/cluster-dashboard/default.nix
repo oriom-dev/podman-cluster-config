@@ -68,6 +68,17 @@ in
         default = [ "tag:svc" ];
         description = "Tags requested at login; Services can only be hosted by tagged devices.";
       };
+      authKey = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = ''
+          Load the auth key from the tailscale-authkey secret. Only the first login
+          uses it (TS_AUTH_ONCE; the node state stays in
+          /var/lib/cluster-dashboard/tailscale). Set false once the sidecar is
+          registered and the key is removed from secrets.yaml; set true again with a
+          new key to register it anew.
+        '';
+      };
     };
   };
 
@@ -180,12 +191,26 @@ in
       # TS_AUTHKEY for the first login only (TS_AUTH_ONCE); the node state then lives in
       # /var/lib/cluster-dashboard/tailscale. Interactive login is not an option:
       # containerboot kills `tailscale up` after 60 s and the container restarts.
-      sops.secrets.cluster-dashboard_ts_env = {
+      sops.secrets."cluster-dashboard/tailscale-authkey" = lib.mkIf cfg.tailscale.authKey {
         sopsFile = ./secrets.yaml;
+        key = lib.mkDefault "tailscale-authkey";
         format = "yaml";
         mode = "0400";
         restartUnits = [ "podman-cluster-dashboard-ts.service" ];
       };
+
+      # The secret may hold `TS_AUTHKEY=tskey-auth-...` or the bare key; podman's env
+      # file needs the first form.
+      systemd.services.podman-cluster-dashboard-ts.preStart = lib.mkIf cfg.tailscale.authKey (lib.mkBefore ''
+        install -d -m 0700 /run/cluster-dashboard-ts
+        umask 077
+        secret=${config.sops.secrets."cluster-dashboard/tailscale-authkey".path}
+        if grep -q '^TS_AUTHKEY=' "$secret"; then
+          cp "$secret" /run/cluster-dashboard-ts/env
+        else
+          printf 'TS_AUTHKEY=%s\n' "$(tr -d '\r\n' < "$secret")" > /run/cluster-dashboard-ts/env
+        fi
+      '');
 
       virtualisation.oci-containers.containers.cluster-dashboard-ts = {
         image = "docker.io/tailscale/tailscale:v1.106.4@sha256:f35eb2bb8142b452a8f3bd04b163406200c3a28cb11437b539efdec9bad23a9c";
@@ -199,7 +224,7 @@ in
           TS_SERVE_CONFIG = "/config/serve.json";
           TS_EXTRA_ARGS = "--advertise-tags=${lib.concatStringsSep "," cfg.tailscale.tags}";
         };
-        environmentFiles = [ config.sops.secrets.cluster-dashboard_ts_env.path ];
+        environmentFiles = lib.optional cfg.tailscale.authKey "/run/cluster-dashboard-ts/env";
         volumes = [
           "/var/lib/cluster-dashboard/tailscale:/var/lib/tailscale"
           "${serveConfig}:/config:ro"

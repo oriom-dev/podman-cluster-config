@@ -14,7 +14,7 @@
 #   network, writes a new route index into network/ (the app reloads it within a
 #   minute). Exit 1 means the new index was not switched in (a sharp drop in trips or
 #   stops) and needs a human.
-# - Secret: only `timep-internal-key` (HMAC key of the internal port, 32+ chars), the
+# - Secret: only `internal-key` (HMAC key of the internal port, 32+ chars), the
 #   same file for the app and the collector. Opt-in like timep-ingest: without it the
 #   app answers 503 on 8081 and the collector keeps statistics in its outbox.
 { config, inputs, lib, pkgs, ... }:
@@ -25,15 +25,15 @@ let
   dataDir = "/var/lib/timep";
   ingestDir = "/var/lib/timep-ingest";
   network = "timep";
-  keyPath = "/run/secrets/timep-internal-key";
+  keyPath = "/run/secrets/timep/internal-key";
   podman = "${config.virtualisation.podman.package}/bin/podman";
 
   built = pkgs.callPackage ./package.nix { src = inputs.timep; };
   appBin = lib.getExe built.app;
   image = "localhost/timep-app:${built.image.imageTag}";
 
-  hasKey = builtins.elem "timep-internal-key" cfg.secrets;
-  keyFile = config.sops.secrets.timep-internal-key.path;
+  hasKey = builtins.elem "internal-key" cfg.secrets;
+  keyFile = config.sops.secrets."timep-app/internal-key".path;
 
   # Name resolution stays on the `timep` network: only the aardvark-dns zone is
   # searched, so `timep-app` never becomes `timep-app.<host search domain>` and
@@ -94,9 +94,9 @@ in
     };
 
     secrets = lib.mkOption {
-      type = lib.types.listOf (lib.types.enum [ "timep-internal-key" ]);
+      type = lib.types.listOf (lib.types.enum [ "internal-key" ]);
       default = [ ];
-      example = [ "timep-internal-key" ];
+      example = [ "internal-key" ];
       description = ''
         Secrets present in containers/timep-app/secrets.yaml (same key names). List a
         name only after the owner has added its value (sops-nix fails the host build
@@ -117,7 +117,8 @@ in
         "d ${dataDir}/timetable 0755 root root -"
       ];
 
-      sops.secrets.timep-internal-key = lib.mkIf hasKey {
+      sops.secrets."timep-app/internal-key" = lib.mkIf hasKey {
+        key = lib.mkDefault "internal-key";
         sopsFile = ./secrets.yaml;
         format = "yaml";
         # Readable by uid 65532 only (the app and the collector); mounted read-only.

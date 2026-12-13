@@ -24,11 +24,15 @@ let
   collectorBin = lib.getExe built.collector;
 
   has = name: builtins.elem name cfg.secrets;
-  envSecrets = builtins.filter has [ "ODPT_CONSUMER_KEY" "CF_STATS_TOKEN" ];
-  hasCert = has "timep-client-cert";
+  # Key in secrets.yaml -> environment variable of the collector.
+  envVars = { odpt-consumer-key = "ODPT_CONSUMER_KEY"; stats-token = "CF_STATS_TOKEN"; };
+  envSecrets = builtins.filter has (builtins.attrNames envVars);
+  hasCert = has "client-key";
+  sopsName = name: "timep-ingest/${name}";
 
-  secretFile = restartUnits: {
+  secretFile = name: restartUnits: {
     sopsFile = ./secrets.yaml;
+    key = lib.mkDefault name;
     format = "yaml";
     inherit restartUnits;
   };
@@ -39,29 +43,37 @@ in
 
     secrets = lib.mkOption {
       type = lib.types.listOf (lib.types.enum [
-        "ODPT_CONSUMER_KEY"
-        "CF_STATS_TOKEN"
-        "timep-client-cert"
-        "timep-client-key"
+        "odpt-consumer-key" # ODPT_CONSUMER_KEY
+        "stats-token" # CF_STATS_TOKEN
+        "client-key" # private key of clientCertificate
       ]);
       default = [ ];
-      example = [ "ODPT_CONSUMER_KEY" "CF_STATS_TOKEN" "timep-client-cert" "timep-client-key" ];
+      example = [ "odpt-consumer-key" "stats-token" "client-key" ];
       description = ''
         Secrets present in containers/timep-ingest/secrets.yaml (same key names).
         List a name only after the owner has added its value; the collector runs
         without any of them (no ODPT feeds without the key, and statistics wait in
-        outbox/ until the client certificate and CF_STATS_TOKEN are present).
+        outbox/ until the client certificate and stats-token are present).
+      '';
+    };
+
+    clientCertificate = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = ''
+        The client certificate (PEM) for sending statistics. Public, so a file in this
+        repository; its private key is the secret client-key. Set both together.
       '';
     };
   };
 
   config = lib.mkIf cfg.enable {
     assertions = [{
-      assertion = has "timep-client-cert" == has "timep-client-key";
-      message = "services.timep-ingest.secrets: list timep-client-cert and timep-client-key together";
+      assertion = (cfg.clientCertificate != null) == has "client-key";
+      message = "services.timep-ingest: set clientCertificate and list client-key in secrets together";
     }];
 
-    # Owns the data directory and the client certificate files on the host.
+    # Owns the data directory and the client key file on the host.
     users.users.timep-ingest = {
       inherit uid;
       isSystemUser = true;
@@ -72,14 +84,10 @@ in
     systemd.tmpfiles.rules = [ "d ${dataDir} 0750 timep-ingest timep-ingest -" ];
 
     sops.secrets = lib.mkMerge [
-      (lib.genAttrs envSecrets (_: secretFile [ ]))
+      (lib.listToAttrs (map (name: lib.nameValuePair (sopsName name) (secretFile name [ ])) envSecrets))
       (lib.mkIf hasCert {
         # Readable by the collector's uid only; mounted read-only into the container.
-        timep-client-cert = secretFile [ "podman-timep-ingest.service" ] // {
-          owner = "timep-ingest";
-          mode = "0400";
-        };
-        timep-client-key = secretFile [ "podman-timep-ingest.service" ] // {
+        ${sopsName "client-key"} = secretFile "client-key" [ "podman-timep-ingest.service" ] // {
           owner = "timep-ingest";
           mode = "0400";
         };
@@ -88,7 +96,7 @@ in
 
     sops.templates."timep-ingest.env" = lib.mkIf (envSecrets != [ ]) {
       content = lib.concatMapStrings
-        (name: "${name}=${config.sops.placeholder.${name}}\n")
+        (name: "${envVars.${name}}=${config.sops.placeholder.${sopsName name}}\n")
         envSecrets;
       restartUnits = [ "podman-timep-ingest.service" ];
     };
@@ -98,8 +106,8 @@ in
       imageFile = built.image;
       volumes = [ "${dataDir}:/data" ]
         ++ lib.optionals hasCert [
-          "${config.sops.secrets.timep-client-cert.path}:${certPath}:ro"
-          "${config.sops.secrets.timep-client-key.path}:${keyPath}:ro"
+          "${cfg.clientCertificate}:${certPath}:ro"
+          "${config.sops.secrets.${sopsName "client-key"}.path}:${keyPath}:ro"
         ];
       environment = {
         TIMEP_DATA_DIR = "/data";

@@ -12,7 +12,7 @@ and the JMA AMeDAS every 30 s to 10 min, stores the raw data under
 | Source | flake input `timep`, pinned to a reviewed commit in `flake.nix` (now fe69205, shared with containers/timep-app; private repository, fetched over SSH) |
 | Image | built by Nix (`package.nix`: `buildRustPackage` + `dockerTools.buildLayeredImage`), loaded by `imageFile`; no `podman build` on the node |
 | Listening ports | none; nothing published, no Caddy site |
-| Network | with timep-app enabled: the `timep` Podman network (`--dns-search=dns.podman`); once `timep-internal-key` is listed in `services.timep-app.secrets` it sends to `http://timep-app:8081/internal/ingest` and `TIMEP_WORKER_URL` is dropped (see containers/timep-app) |
+| Network | with timep-app enabled: the `timep` Podman network (`--dns-search=dns.podman`); once `internal-key` is listed in `services.timep-app.secrets` it sends to `http://timep-app:8081/internal/ingest` and `TIMEP_WORKER_URL` is dropped (see containers/timep-app) |
 | Outbound | HTTPS to the 17 hosts in upstream docs §3 (58eff60 added `ckan.odpt.org`, the ODPT static-GTFS catalog, daily at 4:00 with 10 s between requests). No egress filtering on the host, so nothing to change here |
 | Data | `/var/lib/timep-ingest` -> `/data` (65532:65532, 0750), kept forever, in the restic `daily` job |
 | Limits | `--memory=640m --cpus=1 --pids-limit=64` (measured: ~30–70 MB) |
@@ -38,21 +38,24 @@ ODPT feeds, and keeps statistics in `/data/outbox/` until it can send them.
 
 | Key in `secrets.yaml` | Used as |
 |---|---|
-| `ODPT_CONSUMER_KEY` | env var (ODPT feeds and Tokyo Metro info) |
-| `CF_STATS_TOKEN` | env var (HMAC key for the Worker's `POST /admin/ingest`, 32+ chars, same value as the Worker secret) |
-| `timep-client-cert` | PEM file, mounted at `/run/secrets/timep/client.pem` (owner 65532, 0400) |
-| `timep-client-key` | PEM file, mounted at `/run/secrets/timep/client.key` (owner 65532, 0400) |
+| `odpt-consumer-key` | env var `ODPT_CONSUMER_KEY` (ODPT feeds and Tokyo Metro info) |
+| `stats-token` | env var `CF_STATS_TOKEN` (HMAC key for the Worker's `POST /admin/ingest`, 32+ chars, same value as the Worker secret) |
+| `client-key` | PEM file, the private key of the client certificate, mounted at `/run/secrets/timep/client.key` (owner 65532, 0400) |
+
+The client certificate itself is public: commit it (e.g. `containers/timep-ingest/client.pem`)
+and set `services.timep-ingest.clientCertificate = ./client.pem;` (mounted at
+`/run/secrets/timep/client.pem`), together with `client-key`.
 
 To add them:
 
 1. Create or edit the file (the first time `bin/secret-edit.sh` refuses a missing file,
    so call sops directly; `.sops.yaml` already has the rule):
    `nix develop -c sops --config .sops.yaml containers/timep-ingest/secrets.yaml`
-   and add the keys above (PEM as a YAML block scalar, `timep-client-cert: |`).
+   and add the keys above (PEM as a YAML block scalar, `client-key: |`).
    Afterwards `./bin/secret-edit.sh timep-ingest` works.
 2. List the keys you added in `hosts/kagoya_vps/default.nix`:
-   `services.timep-ingest.secrets = [ "ODPT_CONSUMER_KEY" "CF_STATS_TOKEN" "timep-client-cert" "timep-client-key" ];`
-   (cert and key go together). Only list keys that are in the file: sops-nix checks
+   `services.timep-ingest.secrets = [ "odpt-consumer-key" "stats-token" "client-key" ];`
+   (client-key goes with clientCertificate). Only list keys that are in the file: sops-nix checks
    each listed key at build time, and a missing one fails the whole host build.
 3. Commit both files and deploy. A changed value restarts the container.
 

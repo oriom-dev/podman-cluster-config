@@ -98,7 +98,7 @@ in
         DynamicUser = true;
         StateDirectory = "oriom-mail-session";
         StateDirectoryMode = "0700";
-        LoadCredential = [ "client-secret:${config.sops.secrets.client-secret.path}" ];
+        LoadCredential = [ "client-secret:${config.sops.secrets."mail/client-secret".path}" ];
         Restart = "on-failure";
         RestartSec = 5;
         MemoryHigh = "64M";

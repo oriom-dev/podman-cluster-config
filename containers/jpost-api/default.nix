@@ -14,10 +14,24 @@ let
   };
 in
 {
-  options.services.jpost-api.enable = lib.mkEnableOption "JPost API proxy";
+  options.services.jpost-api = {
+    enable = lib.mkEnableOption "JPost API proxy";
+    # Not secret: plain settings. While null, the value comes from the env secret.
+    apiHost = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "JPOST_API_HOST: host name of the Japan Post API.";
+    };
+    clientId = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "JPOST_CLIENT_ID: the API client ID (its secret stays in secrets.yaml).";
+    };
+  };
 
   config = lib.mkIf cfg.enable {
-    sops.secrets.jpost-api_env = {
+    sops.secrets."jpost-api/env" = {
+      key = lib.mkDefault "env";
       sopsFile = ./secrets.yaml;
       format = "yaml";
       mode = "0400";
@@ -27,7 +41,11 @@ in
     virtualisation.oci-containers.containers.jpost-api = {
       inherit (localImage) image;
       pull = "never";
-      environmentFiles = [ config.sops.secrets.jpost-api_env.path ];
+      # Secret: PROXY_AUTH_TOKEN, JPOST_CLIENT_SECRET (and, until the options above are
+      # set, JPOST_API_HOST and JPOST_CLIENT_ID).
+      environment = lib.optionalAttrs (cfg.apiHost != null) { JPOST_API_HOST = cfg.apiHost; }
+        // lib.optionalAttrs (cfg.clientId != null) { JPOST_CLIENT_ID = cfg.clientId; };
+      environmentFiles = [ config.sops.secrets."jpost-api/env".path ];
       ports = [ "127.0.0.1:3002:8080" ];
       extraOptions = [
         "--init"

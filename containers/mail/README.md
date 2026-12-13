@@ -61,26 +61,26 @@ creates or reads it. Names and formats:
 
 | Name | Content |
 |---|---|
-| `mail-admin-secret` | SHA-512 crypt hash (`$6$...`) of the password of the `admin` fallback account (webadmin and management API): `nix shell nixpkgs#mkpasswd -c mkpasswd -m sha-512` (or `openssl passwd -6`). Do not store the plain password; the VM test uses a hash the same way |
-| `mail-dkim-rsa` | PEM from `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048` |
-| `mail-dkim-ed25519` | PEM from `openssl genpkey -algorithm ed25519` |
-| `mail-copy-to` | optional: the Gmail address for the Gmail copy (one address, nothing else) |
-| `mail-admin-ts-env` | only with `adminTailnet.enable`: the auth key, `tskey-auth-...` or `TS_AUTHKEY=tskey-auth-...` (see "Webadmin on the tailnet"); the service writes `/run/mail-admin-ts/env` from it. Not listed in `services.oriom-mail.secrets` |
+| `fallback-admin-hash` | SHA-512 crypt hash (`$6$...`) of the password of the `admin` fallback account (webadmin and management API): `nix shell nixpkgs#mkpasswd -c mkpasswd -m sha-512` (or `openssl passwd -6`). Do not store the plain password; the VM test uses a hash the same way |
+| `dkim-rsa` | PEM from `openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048` |
+| `dkim-ed25519` | PEM from `openssl genpkey -algorithm ed25519` |
+| `copy-to` | optional: the Gmail address for the Gmail copy (one address, nothing else) |
+| `tailscale-authkey` | only with `adminTailnet.enable`: the auth key, `tskey-auth-...` or `TS_AUTHKEY=tskey-auth-...` (see "Webadmin on the tailnet"); the service writes `/run/mail-admin-ts/env` from it. Not listed in `services.oriom-mail.secrets` |
 
 1. Edit with `./bin/secret-edit.sh mail` (first time:
    `nix develop -c sops --config .sops.yaml containers/mail/secrets.yaml`). PEM keys as
    YAML block scalars:
 
    ```yaml
-   mail-admin-secret: '$6$...'   # quoted: the hash contains $ and /
-   mail-dkim-rsa: |
+   fallback-admin-hash: '$6$...'   # quoted: the hash contains $ and /
+   dkim-rsa: |
      -----BEGIN PRIVATE KEY-----
      ...
      -----END PRIVATE KEY-----
-   mail-dkim-ed25519: |
+   dkim-ed25519: |
      -----BEGIN PRIVATE KEY-----
      ...
-   mail-copy-to: someone@gmail.com
+   copy-to: someone@gmail.com
    ```
 
 2. List the names in `services.oriom-mail.secrets` in `hosts/kagoya_vps/default.nix`
@@ -91,10 +91,10 @@ creates or reads it. Names and formats:
 
 ## Gmail copy (optional, while moving)
 
-Every received message that is not spam is also redirected to the `mail-copy-to`
+Every received message that is not spam is also redirected to the `copy-to`
 address, as insurance during the move. Off by default.
 
-- On: add `mail-copy-to` to `secrets.yaml` (above), add `"mail-copy-to"` to
+- On: add `copy-to` to `secrets.yaml` (above), add `"copy-to"` to
   `services.oriom-mail.secrets`, set `services.oriom-mail.gmailCopy.enable = true;`,
   commit and deploy. The address is read by Stalwart at start from the sops secret; it
   is not in the repository or the Nix store.
@@ -157,7 +157,7 @@ Over `ssh -L 8180:127.0.0.1:8180 oriom.dev`, webadmin at
    - Webadmin, Accounts: create an account (for example `ops`) with role `admin` and a
      strong password; log out and log in as it to check it works.
    - `services.oriom-mail.fallbackAdmin = false;` in `hosts/kagoya_vps/default.nix` and
-     deploy. `admin` with `mail-admin-secret` no longer logs in; the secret may stay in
+     deploy. `admin` with `fallback-admin-hash` no longer logs in; the secret may stay in
      the file (or be removed from `services.oriom-mail.secrets`).
    - To recover without a working administrator, set it back to `true` and deploy.
 
@@ -203,7 +203,7 @@ not involved. About 25–40 MB of memory (cluster-dashboard-ts uses about 26 MB;
 4. `./bin/secret-edit.sh mail`, add one line (the whole value on it, no quotes needed):
 
    ```yaml
-   mail-admin-ts-env: tskey-auth-...
+   tailscale-authkey: tskey-auth-...
    ```
 
    (`TS_AUTHKEY=tskey-auth-...` works too.)
@@ -476,7 +476,7 @@ oriom-gmail-import --account <login> --undo --yes    # delete
 | `greylist` | `null` (off) | e.g. `"30d"`: the first message of each sender/recipient pair gets a 4xx and is accepted when the sender retries. Off because it delays one-time codes and first mails by the sender's retry interval (often 5–30 minutes); turn on if spam gets through the filter |
 | `outboundIPv6` | `false` | deliver over IPv6 too (after the IPv6 PTR and the SPF) |
 | `fallbackAdmin` | `true` | the `admin` fallback account |
-| `adminTailnet.enable` | `false` | webadmin and management API at `https://mail-admin.<tailnet>.ts.net` (above); needs `mail-admin-ts-env` |
+| `adminTailnet.enable` | `false` | webadmin and management API at `https://mail-admin.<tailnet>.ts.net` (above); needs `tailscale-authkey` |
 | `webmail.enable` | `false` | the webmail at `https://mail.oriom.dev/` (below); `webmail.package` from the `webmail` flake input |
 | `imap.enable` | `false` | IMAP on 993, implicit TLS 1.3 only, public (on for `kagoya-vps`) |
 | `connectionLimits.enable` | `true` | firewall limits per client address on 25, 465 (and 993): `perAddress` 20 concurrent, `newPerMinute` 60, `burst` 120 |
@@ -529,7 +529,7 @@ interface's discovery gives relative endpoints).
 
 | Secret / option | |
 |---|---|
-| `mail-recovery-admin` (secret, new) | a hash of the password of the recovery administrator `admin` (`STALWART_RECOVERY_ADMIN=admin:<hash>`; Stalwart verifies against it, `crates/common/src/auth/authentication.rs`, `authenticate_basic`). argon2id (`$argon2id$…`) or sha512-crypt (`$6$…`); `stalwart.service` refuses to start with anything else, since Stalwart would compare a plain value as it is. Nothing on the host signs in with it. Required for `version = "1"`; `mail-admin-secret` is not used. It bypasses TOTP, so the password is long and random (below) |
+| `admin-password-hash` (secret, new) | a hash of the password of the recovery administrator `admin` (`STALWART_RECOVERY_ADMIN=admin:<hash>`; Stalwart verifies against it, `crates/common/src/auth/authentication.rs`, `authenticate_basic`). argon2id (`$argon2id$…`) or sha512-crypt (`$6$…`); `stalwart.service` refuses to start with anything else, since Stalwart would compare a plain value as it is. Nothing on the host signs in with it. Required for `version = "1"`; `fallback-admin-hash` is not used. It bypasses TOTP, so the password is long and random (below) |
 | `version` | `"0.15"` (default) or `"1"` |
 | `v1.catchAllAddress` | the catch-all of `oriom.dev` (1.x has no `@oriom.dev` alias): the owner's account address, e.g. `"owner@oriom.dev"` |
 | `v1.oidc.enable`, `issuerUrl`, `audiences` | Kanidm as the directory (below). Off: accounts in Stalwart's own directory, as 0.15 |
@@ -548,7 +548,7 @@ nix shell nixpkgs#libargon2 nixpkgs#openssl -c bash -c '
 ```
 
 A password to type there: e.g. `openssl rand -base64 24`, kept in a password manager.
-Then `./bin/secret-edit.sh mail` and add the line `mail-recovery-admin: '<hash>'`
+Then `./bin/secret-edit.sh mail` and add the line `admin-password-hash: '<hash>'`
 (single quotes: the hash has `$`).
 
 ### Kanidm as the directory (owner)

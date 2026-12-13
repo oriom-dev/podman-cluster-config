@@ -33,7 +33,7 @@ let
 
   mkJob = { name, prepare, extraPaths ? [ ], timer, prune }: {
     repository = "${root}/restic-${name}";
-    passwordFile = config.sops.secrets.restic_password.path;
+    passwordFile = config.sops.secrets."backup/repository-password".path;
     initialize = true;
     paths = [ "${root}/staging-${name}" ] ++ extraPaths;
     backupPrepareCommand = ''
@@ -49,7 +49,8 @@ in
 {
   imports = [ ./offsite.nix ];
 
-  sops.secrets.restic_password = {
+  sops.secrets."backup/repository-password" = {
+    key = lib.mkDefault "repository-password";
     sopsFile = ./secrets.yaml;
     format = "yaml";
     mode = "0400";
@@ -131,7 +132,7 @@ in
     backup-restore-drill = {
       description = "Restore latest backups and verify database integrity";
       path = [ pkgs.restic pkgs.sqlite pkgs.postgresql_17 pkgs.coreutils pkgs.findutils ];
-      environment.RESTIC_PASSWORD_FILE = config.sops.secrets.restic_password.path;
+      environment.RESTIC_PASSWORD_FILE = config.sops.secrets."backup/repository-password".path;
       serviceConfig = {
         Type = "oneshot";
         Nice = 19;

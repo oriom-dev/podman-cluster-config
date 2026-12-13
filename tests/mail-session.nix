@@ -32,8 +32,8 @@ let
     age-keygen -o $out/key.txt 2> /dev/null
     openssl genpkey -algorithm ed25519 -out ed.pem
     {
-      echo "mail-recovery-admin: '$(printf %s test-recovery-password | argon2 "$(head -c 16 /dev/urandom | base64)" -id -t 3 -m 16 -p 1 -e)'"
-      echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
+      echo "admin-password-hash: '$(printf %s test-recovery-password | argon2 "$(head -c 16 /dev/urandom | base64)" -id -t 3 -m 16 -p 1 -e)'"
+      echo 'dkim-ed25519: |'; sed 's/^/  /' ed.pem
       # The real secret comes from Kanidm during the test (see LoadCredential below).
       echo 'client-secret: placeholder'
     } > plain.yaml
@@ -174,7 +174,7 @@ pkgs.testers.runNixOSTest {
     services.oriom-mail = {
       enable = true;
       version = "1";
-      secrets = [ "mail-recovery-admin" "mail-dkim-ed25519" ];
+      secrets = [ "admin-password-hash" "dkim-ed25519" ];
       directInbound = true;
       imap.enable = true;
       certificate = { cert = "${fixture}/mail.oriom.dev-cert.pem"; key = "${fixture}/mail.oriom.dev-key.pem"; };
@@ -208,7 +208,7 @@ pkgs.testers.runNixOSTest {
     # Stages 5 and 6 (the switch in the test).
     specialisation.kanidm.configuration = {
       services.oriom-mail = {
-        secrets = lib.mkForce [ "mail-recovery-admin" "mail-dkim-ed25519" "client-secret" ];
+        secrets = lib.mkForce [ "admin-password-hash" "dkim-ed25519" "client-secret" ];
         v1.oidc.enable = true;
         session.enable = true;
       };
@@ -234,7 +234,7 @@ pkgs.testers.runNixOSTest {
     sops.age.keyFile = "/var/lib/sops-test/key.txt";
     sops.age.sshKeyPaths = [ ];
     sops.gnupg.sshKeyPaths = [ ];
-    sops.secrets = lib.genAttrs [ "mail-recovery-admin" "mail-dkim-ed25519" "client-secret" ]
+    sops.secrets = lib.genAttrs (map (n: "mail/${n}") [ "admin-password-hash" "dkim-ed25519" "client-secret" ])
       (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
   };
 

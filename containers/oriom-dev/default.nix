@@ -23,9 +23,10 @@
       agentSocket = "/run/cluster-agent/agent.sock";
       agentGid = 29925;
       # ADMIN_PATH: the admin page's unguessable path (shown only over HTTPS)
-      environmentFile = config.sops.secrets."oriom-dev_env".path;
+      environmentFile = config.sops.secrets."oriom-dev/env".path;
     };
-    sops.secrets."oriom-dev_env" = {
+    sops.secrets."oriom-dev/env" = {
+      key = lib.mkDefault "env";
       sopsFile = ./secrets.yaml;
       format = "yaml";
       mode = "0400";

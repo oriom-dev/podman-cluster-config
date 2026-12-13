@@ -18,7 +18,8 @@ in
   config = lib.mkIf cfg.enable {
     # POSTGRES_PASSWORD=<same password as in mc-whitelist-auth's DB_URL>. It is only
     # applied when the volume is first initialised; rotate with ALTER ROLE.
-    sops.secrets.mc-whitelist-db_env = {
+    sops.secrets."mc-whitelist-db/env" = {
+      key = lib.mkDefault "env";
       sopsFile = ./secrets.yaml;
       format = "yaml";
       mode = "0400";
@@ -44,7 +45,7 @@ in
         POSTGRES_USER = "whitelist_auth";
         POSTGRES_DB = "defaultdb";
       };
-      environmentFiles = [ config.sops.secrets.mc-whitelist-db_env.path ];
+      environmentFiles = [ config.sops.secrets."mc-whitelist-db/env".path ];
       cmd = [
         "postgres"
         "-c" "shared_buffers=32MB"

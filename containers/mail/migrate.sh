@@ -23,7 +23,7 @@
 # restarts in recovery mode on 127.0.0.1:@V1_PORT@ only (no SMTP, IMAP or Caddy), with an
 # administrator whose password is made for the run (credential oriom-mail-maintenance in
 # /run/credstore, root only), and restarts normally at the end. The recovery
-# administrator's own password is not needed (mail-recovery-admin holds only its hash).
+# administrator's own password is not needed (admin-password-hash holds only its hash).
 set -euo pipefail
 umask 077
 

@@ -9,12 +9,12 @@
 # - every start applies the plan first in recovery mode (127.0.0.1:18181, one-time
 #   administrator) and changes nothing;
 # - the recovery administrator manages Stalwart with stalwart-cli, signing in with
-#   the password whose argon2id hash is mail-recovery-admin (no plain password on the
-#   host); the old mail-admin-secret is not used;
+#   the password whose argon2id hash is admin-password-hash (no plain password on the
+#   host); the old fallback-admin-hash is not used;
 # - an account, then jmap-setup.py: the account's script includes the global
 #   oriom-categories script (Sieve `include :global` in 1.x);
 # - port 25: catch-all for oriom.dev, the ingest script's headers and the category
-#   filing, relay refused; the Gmail copy is queued for the mail-copy-to address;
+#   filing, relay refused; the Gmail copy is queued for the copy-to address;
 # - port 465: login, From check (oriom-submit), local delivery;
 # - IMAP 993: TLS 1.3 only;
 # - Caddy publishes JMAP only;
@@ -38,12 +38,12 @@ let
     openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out rsa.pem 2> /dev/null
     openssl genpkey -algorithm ed25519 -out ed.pem
     {
-      echo "mail-admin-secret: '$(openssl passwd -6 test-admin-password)'"
-      echo "mail-recovery-admin: '$(printf %s test-recovery-password | argon2 "$(head -c 16 /dev/urandom | base64)" -id -t 3 -m 16 -p 1 -e)'"
-      echo 'mail-dkim-rsa: |'; sed 's/^/  /' rsa.pem
-      echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
-      echo 'mail-copy-to: |'; echo '  ${copyTo}'
-      echo 'mail-admin-ts-env: TS_AUTHKEY=unused'
+      echo "fallback-admin-hash: '$(openssl passwd -6 test-admin-password)'"
+      echo "admin-password-hash: '$(printf %s test-recovery-password | argon2 "$(head -c 16 /dev/urandom | base64)" -id -t 3 -m 16 -p 1 -e)'"
+      echo 'dkim-rsa: |'; sed 's/^/  /' rsa.pem
+      echo 'dkim-ed25519: |'; sed 's/^/  /' ed.pem
+      echo 'copy-to: |'; echo '  ${copyTo}'
+      echo 'tailscale-authkey: TS_AUTHKEY=unused'
     } > plain.yaml
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
       --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
@@ -200,7 +200,7 @@ pkgs.testers.runNixOSTest {
     services.oriom-mail = {
       enable = true;
       version = "1";
-      secrets = [ "mail-admin-secret" "mail-recovery-admin" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" ];
+      secrets = [ "fallback-admin-hash" "admin-password-hash" "dkim-rsa" "dkim-ed25519" "copy-to" ];
       directInbound = true;
       gmailCopy.enable = true;
       imap.enable = true;
@@ -261,7 +261,7 @@ pkgs.testers.runNixOSTest {
     sops.age.keyFile = "/var/lib/sops-test/key.txt";
     sops.age.sshKeyPaths = [ ];
     sops.gnupg.sshKeyPaths = [ ];
-    sops.secrets = lib.genAttrs [ "mail-admin-secret" "mail-recovery-admin" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" "mail-admin-ts-env" ]
+    sops.secrets = lib.genAttrs (map (n: "mail/${n}") [ "fallback-admin-hash" "admin-password-hash" "dkim-rsa" "dkim-ed25519" "copy-to" "tailscale-authkey" ])
       (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
   };
 
@@ -298,8 +298,8 @@ pkgs.testers.runNixOSTest {
         props = mail.succeed("systemctl show stalwart -p MemoryMax -p User -p Type")
         assert "MemoryMax=536870912" in props and "User=stalwart" in props and "Type=notify" in props, props
 
-    with subtest("recovery administrator: the password against the hash in mail-recovery-admin"):
-        mail.succeed("grep -q '^[$]argon2id[$]' /run/secrets/mail-recovery-admin")
+    with subtest("recovery administrator: the password against the hash in admin-password-hash"):
+        mail.succeed("grep -q '^[$]argon2id[$]' /run/secrets/mail/admin-password-hash")
         mail.fail("grep -rq test-recovery-password /run/secrets /run/credentials /var/lib/stalwart-v1 /etc/systemd")
         code = mail.succeed("curl -s -o /dev/null -w '%{http_code}' -u admin:test-recovery-password http://127.0.0.1:8180/jmap/session").strip()
         assert code == "200", code
@@ -349,7 +349,7 @@ pkgs.testers.runNixOSTest {
         assert got["unregistered"]["mailboxes"] == ["Unregistered/promo"], got["unregistered"]
         assert got["nocategory"]["mailboxes"] == ["Unregistered"], got["nocategory"]
 
-    with subtest("the Gmail copy is queued for the mail-copy-to address"):
+    with subtest("the Gmail copy is queued for the copy-to address"):
         mail.wait_until_succeeds("STALWART_URL=http://127.0.0.1:8180 STALWART_USER=admin STALWART_PASSWORD=test-recovery-password "
                                  "stalwart-cli --no-color query QueuedMessage --fields recipients,returnPath --json | grep -q '${copyTo}'", timeout=60)
         queued = [json.loads(l) for l in cli("query QueuedMessage --fields recipients,returnPath --json").splitlines() if "${copyTo}" in l]

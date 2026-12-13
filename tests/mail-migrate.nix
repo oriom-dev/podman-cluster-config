@@ -27,9 +27,9 @@ let
     age-keygen -o $out/key.txt 2> /dev/null
     openssl genpkey -algorithm ed25519 -out ed.pem
     {
-      echo "mail-admin-secret: '$(openssl passwd -6 test-admin-password)'"
-      echo "mail-recovery-admin: '$(printf %s test-recovery-password | argon2 "$(head -c 16 /dev/urandom | base64)" -id -t 3 -m 16 -p 1 -e)'"
-      echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
+      echo "fallback-admin-hash: '$(openssl passwd -6 test-admin-password)'"
+      echo "admin-password-hash: '$(printf %s test-recovery-password | argon2 "$(head -c 16 /dev/urandom | base64)" -id -t 3 -m 16 -p 1 -e)'"
+      echo 'dkim-ed25519: |'; sed 's/^/  /' ed.pem
     } > plain.yaml
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
       --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
@@ -142,7 +142,7 @@ let
     sops.age.keyFile = "/var/lib/sops-test/key.txt";
     sops.age.sshKeyPaths = [ ];
     sops.gnupg.sshKeyPaths = [ ];
-    sops.secrets = lib.genAttrs [ "mail-admin-secret" "mail-recovery-admin" "mail-dkim-ed25519" ]
+    sops.secrets = lib.genAttrs (map (n: "mail/${n}") [ "fallback-admin-hash" "admin-password-hash" "dkim-ed25519" ])
       (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
     # The test network has no DNS.
     # 8099: the dump passed from old to new (test only).
@@ -154,7 +154,7 @@ pkgs.testers.runNixOSTest {
 
   nodes.old = { lib, ... }: {
     imports = [ common ];
-    services.oriom-mail.secrets = [ "mail-admin-secret" "mail-dkim-ed25519" ];
+    services.oriom-mail.secrets = [ "fallback-admin-hash" "dkim-ed25519" ];
     services.stalwart.settings = {
       # Test only: JMAP for the other VM (vandelay on `new`), and no DNS lookups.
       server.listener.migrate = { bind = [ "[::]:8190" ]; protocol = "http"; };
@@ -183,7 +183,7 @@ pkgs.testers.runNixOSTest {
     systemd.services.stalwart.environment.STALWART_PUBLIC_URL = lib.mkForce "http://127.0.0.1:8180/";
     services.oriom-mail = {
       version = "1";
-      secrets = [ "mail-recovery-admin" "mail-dkim-ed25519" ];
+      secrets = [ "admin-password-hash" "dkim-ed25519" ];
       v1.catchAllAddress = "owner@oriom.dev";
       v1.extraPlan = [
         {
