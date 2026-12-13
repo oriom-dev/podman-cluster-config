@@ -13,7 +13,14 @@
 #   - a named volume with :U and --user, --read-only, --tmpfs, --cap-drop=ALL,
 #     no-new-privileges, pids/memory/cpu limits, journald logs, --init;
 #   - a --health-cmd healthcheck.
-# It also checks that a published port is not reachable from another machine.
+# A second VM checks the firewall from outside, each time against a control that
+# is reachable, so a broken test network cannot pass for a closed port:
+#   - a host listener on an open port is reachable, one on a closed port is not;
+#   - a loopback-published container port is not reachable;
+#   - a port published on all addresses (the `publicPortContainers` exception) is
+#     reachable without any firewall rule: Podman DNATs it in PREROUTING, so it
+#     never meets the host's INPUT filter. The container policy, not the firewall,
+#     is what keeps container ports private.
 { pkgs, lib, ... }:
 let
   image = pkgs.dockerTools.buildImage {
@@ -36,6 +43,23 @@ let
     "--log-driver=journald"
   ];
   podman = "${pkgs.podman}/bin/podman";
+
+  # Host listeners on every address: one on a port the firewall opens, one on a
+  # port it does not. They differ only in the port.
+  openPort = 18091;
+  closedPort = 18092;
+  # A container published on every address, like oriom-dev's CoAP port.
+  publicPort = 18093;
+  probeRoot = pkgs.runCommand "podman-runtime-probe" { } ''
+    mkdir -p $out && echo host-listener > $out/probe
+  '';
+  hostListener = port: {
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      ExecStart = "${pkgs.python3}/bin/python3 -m http.server ${toString port} --bind 0.0.0.0 --directory ${probeRoot}";
+      DynamicUser = true;
+    };
+  };
 in
 pkgs.testers.runNixOSTest {
   name = "podman-runtime";
@@ -83,6 +107,14 @@ pkgs.testers.runNixOSTest {
         cmd = [ "sh" "-c" "while true; do wget -q -O /dev/null http://db.ts.home.arpa:8000/ && touch /tmp/db-ok; sleep 2; done" ];
         extraOptions = common ++ [ "--network=testnet" "--network-alias=app.ts.home.arpa" "--tmpfs=/tmp:size=16m" ];
       };
+      # Published on every address with no firewall rule for it.
+      public = {
+        image = img;
+        imageFile = image;
+        ports = [ "${toString publicPort}:8000" ];
+        cmd = [ "sh" "-c" "mkdir -p /tmp/www && echo public-ok > /tmp/www/probe && cd /tmp/www && exec python3 -m http.server 8000" ];
+        extraOptions = common ++ [ "--read-only" "--tmpfs=/tmp:size=16m" ];
+      };
       # No network at all.
       isolated = {
         image = img;
@@ -91,6 +123,11 @@ pkgs.testers.runNixOSTest {
         extraOptions = common ++ [ "--network=none" "--read-only" ];
       };
     };
+    cluster.containerPolicy.publicPortContainers = [ "public" ];
+    # 18080 is opened only to show that the loopback binding alone keeps it private.
+    networking.firewall.allowedTCPPorts = [ openPort 18080 ];
+    systemd.services.host-open = hostListener openPort;
+    systemd.services.host-closed = hostListener closedPort;
     systemd.services.podman-testnet = {
       before = [ "podman-db.service" "podman-app.service" ];
       requiredBy = [ "podman-db.service" "podman-app.service" ];
@@ -108,7 +145,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     start_all()
-    for unit in ["podman-web", "podman-sidecar", "podman-db", "podman-app", "podman-isolated"]:
+    for unit in ["podman-web", "podman-sidecar", "podman-db", "podman-app", "podman-isolated", "podman-public"]:
         server.wait_for_unit(f"{unit}.service")
 
     with subtest("versions"):
@@ -119,8 +156,28 @@ pkgs.testers.runNixOSTest {
     with subtest("loopback-published port works on the host"):
         server.wait_until_succeeds("curl -sf http://127.0.0.1:18080/probe | grep -F volume-ok", timeout=120)
 
-    with subtest("published loopback port is not reachable from another machine"):
-        client.fail("curl -sf --max-time 5 http://server:18080/probe")
+    # curl exits 28 on a timeout (the firewall dropped the SYN) and 7 when the
+    # connection is refused (nothing listens on that address).
+    def from_client(port):
+        return f"rc=0; curl -s --max-time 5 -o /dev/null http://server:{port}/probe || rc=$?; echo $rc"
+
+    def check_reachability():
+        # Control first: the client reaches the server through an open port.
+        client.wait_until_succeeds("curl -sf --max-time 5 http://server:${toString openPort}/probe | grep -F host-listener", timeout=60)
+        # Same listener on a closed port: up on the host, dropped from outside.
+        server.succeed("curl -sf http://127.0.0.1:${toString closedPort}/probe | grep -F host-listener")
+        t.assertEqual(client.succeed(from_client(${toString closedPort})).strip(), "28", "closed port was not dropped")
+        # The loopback-published port: its host port is open in the firewall here,
+        # so only the loopback binding keeps it away.
+        t.assertEqual(client.succeed(from_client(18080)).strip(), "7", "loopback-published port answered from outside")
+        # Published on every address with no firewall rule: reachable anyway.
+        client.succeed("curl -sf --max-time 5 http://server:${toString publicPort}/probe | grep -F public-ok")
+
+    with subtest("firewall and port bindings, seen from another machine"):
+        server.wait_for_unit("host-open.service")
+        server.wait_for_unit("host-closed.service")
+        server.wait_for_unit("podman-public.service")
+        check_reachability()
 
     with subtest("healthcheck reports healthy"):
         server.wait_until_succeeds(
@@ -144,8 +201,10 @@ pkgs.testers.runNixOSTest {
         server.succeed("systemctl restart podman-web.service")
         server.wait_until_succeeds("curl -sf http://127.0.0.1:18080/probe | grep -F volume-ok", timeout=120)
 
-    with subtest("firewall still applies after Podman wrote its rules"):
-        client.fail("curl -sf --max-time 5 http://server:18080/probe")
+    with subtest("the same after Podman rewrote its rules and the firewall reloaded"):
+        check_reachability()
+        server.succeed("systemctl restart firewall.service")
+        check_reachability()
         print(server.succeed("nft list tables || true"))
         print(server.succeed("iptables -S | head -40 || true"))
   '';
