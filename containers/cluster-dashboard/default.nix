@@ -203,17 +203,18 @@ in
         # The sidecar lives in the dashboard's namespace and must follow its restarts.
         partOf = [ "podman-dashboard.service" ];
         preStart = lib.mkMerge [
-          # One-time move of the node state from the old name (cluster-dashboard-ts,
+          # One-time copy of the node state from the old name (cluster-dashboard-ts,
           # /var/lib/cluster-dashboard), so the node stays registered. Runs while the
-          # new directory is still empty (tmpfiles creates it at activation).
+          # new directory is still empty (tmpfiles creates it at activation). A copy,
+          # not a move: a deployment that rolls back starts the old sidecar on the old
+          # directory. Remove the old directory once this generation has settled.
           (lib.mkOrder 400 ''
             old=/var/lib/cluster-dashboard/tailscale
             new=/var/lib/dashboard/tailscale
             if [ -d "$old" ] && [ -z "$(ls -A "$new" 2>/dev/null)" ]; then
               install -d -m 0700 /var/lib/dashboard
               rm -rf "$new"
-              mv "$old" "$new"
-              rmdir /var/lib/cluster-dashboard 2>/dev/null || true
+              cp -a "$old" "$new"
             fi
           '')
           # The secret may hold `TS_AUTHKEY=tskey-auth-...` or the bare key; podman's

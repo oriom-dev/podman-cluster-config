@@ -444,7 +444,14 @@ let
   credentials = {
     tls-cert = certFiles.cert;
     tls-key = certFiles.key;
-  } // lib.genAttrs cfg.secrets (name: config.sops.secrets."mail/${name}".path);
+  } // lib.genAttrs cfg.secrets (name: config.sops.secrets."mail/${name}".path)
+  # Temporary (2026-12-13): Stalwart's database still names the DKIM key files by
+  # their old credential names, and it cannot read its domains (so cannot update
+  # them) while those files are missing. Load them under both names until one start
+  # has rewritten the stored paths, then remove this.
+  // lib.mapAttrs' (name: lib.nameValuePair "mail-${name}")
+    (lib.genAttrs (builtins.filter has [ "dkim-rsa" "dkim-ed25519" ])
+      (name: config.sops.secrets."mail/${name}".path));
   loadCredential = lib.mapAttrsToList (k: v: "${k}:${v}") credentials;
 in
 {
