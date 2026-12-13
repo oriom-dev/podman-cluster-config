@@ -1,3 +1,5 @@
+> このリポジトリは GitLab に移りました: https://gitlab.com/oriom/kytos
+
 # Oriom Podman cluster configuration
 
 ## 開発環境
