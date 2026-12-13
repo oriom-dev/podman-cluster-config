@@ -29,8 +29,17 @@ in
   ];
 
   services.cluster-hello.enable = true;
-  services.jpost-api.enable = true;
-  services.mc-whitelist-auth.enable = true;
+  services.jpost-api = {
+    enable = true;
+    # Not secret: the API host and the OAuth client ID (sent with the secret).
+    apiHost = "api.da.pf.japanpost.jp";
+    clientId = "3502f0f97efd4c7784607a5e7835f85c";
+  };
+  services.mc-whitelist-auth = {
+    enable = true;
+    # Public by design: the browser sees it in the Google sign-in redirect.
+    googleClientId = "205510288085-h030vngte12k1c7m0goqb1sbrc4dev1l.apps.googleusercontent.com";
+  };
   services.mosimo-pds.enable = true;
   services.happyview.enable = true; # with its BSAF sidecar
   services.mosimo-web.enable = true;
