@@ -127,6 +127,10 @@ in
   services.omni-tcp-probe.enable = true;
 
   sops.age.keyFile = "/var/lib/sops-nix/key.txt";
+  # Only the post-quantum key in key.txt (2026-12-13): no age or GPG key derived from
+  # the SSH host keys, like home-desktop.
+  sops.age.sshKeyPaths = [ ];
+  sops.gnupg.sshKeyPaths = [ ];
 
   networking = {
     hostName = "kagoya-vps";
