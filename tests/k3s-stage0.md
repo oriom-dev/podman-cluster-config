@@ -12,7 +12,7 @@
 
 ## ACL
 
-`acl.hujson` に k3s のルールがまだなければ、`tests/lib/k3s-acl-rules.hujson`（案）を末尾に足して使う。本番に入れたら（`tag:ingress:51820` が含まれていれば）、`acl.hujson` をそのまま使う。そのときは `k3s-acl-rules.hujson` と足す処理を消す。
+`containers/headscale/acl.hujson` をそのまま使う（k3s の 3 つのルールを含む）。
 
 ## 流し方
 

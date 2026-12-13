@@ -9,10 +9,9 @@
 # Three VMs on one link that plays the internet, with public-looking addresses
 # from TEST-NET-2 (the test network's 192.168.1.0/24 is a range the worker's
 # egress filter drops):
-#   - `internet` (198.51.100.1): Headscale with containers/headscale/acl.hujson
-#     (plus tests/lib/k3s-acl-rules.hujson while those rules are not in it), DNS
-#     on 1.1.1.1 and 9.9.9.9, a web server; it also holds 10.250.0.1, a blocked
-#     range for the worker.
+#   - `internet` (198.51.100.1): Headscale with containers/headscale/acl.hujson,
+#     DNS on 1.1.1.1 and 9.9.9.9, a web server; it also holds 10.250.0.1, a
+#     blocked range for the worker.
 #   - `worker` (198.51.100.3, home-desktop): hosts/common, IPv6 off and the
 #     egress filter of nodes/_base (when that module exists) as on the node,
 #     tag:worker, the k3s server.
@@ -57,17 +56,8 @@ let
     mkdir -p $out && cp cert.pem key.pem $out
   '';
 
-  # The production policy. Until the k3s rules are in it, they are appended
-  # from tests/lib/k3s-acl-rules.hujson (the proposal).
-  aclFile = ../containers/headscale/acl.hujson;
-  aclText = builtins.readFile aclFile;
-  aclEnd = "}\n  ]\n}\n";
-  policy =
-    if lib.hasInfix "tag:ingress:51820" aclText then aclFile
-    else
-      assert lib.hasSuffix aclEnd aclText;
-      pkgs.writeText "acl.hujson" (lib.removeSuffix aclEnd aclText
-        + "},\n" + builtins.readFile ./lib/k3s-acl-rules.hujson + "  ]\n}\n");
+  # The production policy, k3s rules included.
+  policy = ../containers/headscale/acl.hujson;
 
   # The egress filter of the generic node (item 106). Used when the module exists.
   egressModule = ../nodes/_base/egress.nix;

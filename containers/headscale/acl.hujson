@@ -7,13 +7,26 @@
   //                (nodes/README.md, bin/node-preauth.sh)
   //   tag:admin    the management terminal (WSL NixOS on desktop-1,
   //                bin/admin-tailnet.sh); reaches node SSH, nothing reaches it
+  //
+  // k3s (migration plan stage 2): the server runs on home-desktop (tag:worker),
+  // an agent on kagoya-vps (tag:ingress). Only what k3s needs is opened, and
+  // tests/k3s-stage0.nix runs k3s over this file:
+  //   - the agent opens 6443/tcp to the API server; the server reaches the
+  //     agent's kubelet back through that connection (egress-selector-mode
+  //     "agent"), so no kubelet port (10250) is opened in either direction;
+  //   - flannel's wireguard-native backend sends 51820/udp both ways. It is the
+  //     only rule with tag:worker as a source towards tag:ingress. What runs
+  //     inside the tunnel (Pod traffic) is not visible here; NetworkPolicies and
+  //     the hosts' firewalls guard it (tests/net-isolation.md).
+  // Everything else from tag:worker to tag:ingress stays denied.
   "tagOwners": {
     "tag:ingress": [],
     "tag:worker": [],
     "tag:pending": [],
     "tag:admin": []
   },
-  // Default deny. A worker can never open a connection to the ingress node.
+  // Default deny. A worker can never open a connection to the ingress node,
+  // except flannel's 51820/udp for k3s (below).
   "acls": [
     {
       // Off-host backups: kagoya-vps pushes to the append-only restic
@@ -36,6 +49,26 @@
       "action": "accept",
       "src": ["tag:admin"],
       "dst": ["tag:pending:22", "tag:worker:22"]
+    },
+    {
+      // k3s: the agent on kagoya-vps to the API server on home-desktop.
+      "action": "accept",
+      "proto": "tcp",
+      "src": ["tag:ingress"],
+      "dst": ["tag:worker:6443"]
+    },
+    {
+      // k3s: flannel wireguard-native between the two nodes, both ways.
+      "action": "accept",
+      "proto": "udp",
+      "src": ["tag:ingress"],
+      "dst": ["tag:worker:51820"]
+    },
+    {
+      "action": "accept",
+      "proto": "udp",
+      "src": ["tag:worker"],
+      "dst": ["tag:ingress:51820"]
     }
   ]
 }
