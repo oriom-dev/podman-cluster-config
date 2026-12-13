@@ -5,14 +5,23 @@
 | VM | 本番での役 | 中身 |
 |---|---|---|
 | `internet` | インターネットと VPS の Headscale | Headscale（`containers/headscale/acl.hujson`）、1.1.1.1 と 9.9.9.9 の DNS、Web サーバー。worker にとっての私用アドレス `10.250.0.1` も持つ |
-| `worker` | home-desktop | `hosts/common`、IPv6 なし、`nodes/_base/egress.nix` の送信フィルター（あれば）、`tag:worker`、k3s の server |
+| `worker` | home-desktop | `hosts/common`、IPv6 なし、`nodes/_base/egress.nix` の送信フィルター（あれば）、`tag:worker` と `tag:orchestrator`、k3s の server |
 | `ingress` | kagoya-vps | `hosts/common`、IPv6 あり、`tag:ingress`、k3s の agent、ホストの Caddy |
 
 テスト網のアドレスは TEST-NET-2（198.51.100.0/24）。テストの既定の 192.168.1.0/24 は、送信フィルターが落とす範囲なので使えない。
 
+## オーナーの決定（2026-12-13、この結果を見て）
+
+1. **VPS のホストのプロセスから同じノードの Pod へのすり抜け**（下の (7)）は、今は受け入れる（対策しない）。いずれ Caddy、メール、headscale も k3s に入れる。
+2. **headscale の k3s のルール**は、home-desktop で k3s server を動かす直前に本番に入れる。それまでは入れない。
+3. **k3s サーバー用に `tag:orchestrator` を分ける。** 6443 と 51820 は `tag:orchestrator` にだけ向け、ほかの `tag:worker` のノードには向けない。home-desktop は `tag:worker` と `tag:orchestrator` の両方を持つ。
+4. **k3s の中はデュアルスタックにする。** home-desktop の red ゾーンの隔離（Hyper-V の ACL で `::/0` を拒否、OS で IPv6 無効）は緩めない。形と確かめた結果は `tests/k3s-stage1-dualstack.md`（Pod と Service の IPv6 は ULA、tailnet の上の 1 本の flannel で運び、外への IPv6 は VPS の Pod だけ）。
+
+このため、下の (5) の「クラスタは IPv4 だけ」は、次の段（`vmTests.k3s-stage1-dualstack`、`modules/k3s-node.nix`）で置き換わる。
+
 ## ACL
 
-`acl.hujson` に k3s のルールがまだなければ、`tests/lib/k3s-acl-rules.hujson`（案）を末尾に足して使う。本番に入れたら（`tag:ingress:51820` が含まれていれば）、`acl.hujson` をそのまま使う。そのときは `k3s-acl-rules.hujson` と足す処理を消す。
+`tests/lib/k3s-policy.nix` が作るポリシーを使う。`acl.hujson` に k3s のルール（`tag:orchestrator:6443`）がまだなければ、`tests/lib/k3s-acl-rules.hujson`（案）を末尾に足し、`tag:orchestrator` を tagOwners に足す。本番に入れたら `acl.hujson` をそのまま使う（そのときは `k3s-acl-rules.hujson` と足す処理を消す）。worker は `tag:worker,tag:orchestrator` で参加する。
 
 ## 流し方
 
