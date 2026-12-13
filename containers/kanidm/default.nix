@@ -211,6 +211,8 @@ in
             # Kanidm's certificate is the one for ${hostname}; verify it by name.
             transport http {
               tls_server_name ${hostname}
+              # Both ends are ours: ML-KEM-768 + X25519 only, no classical fallback.
+              tls_curves x25519mlkem768
             }
           }
         '';

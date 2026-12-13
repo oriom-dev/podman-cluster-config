@@ -1,6 +1,7 @@
 # VM test for containers/kanidm: Kanidm behind Caddy at https://auth.oriom.dev.
 #
 # - startup with the hardening of the module (TLS listener on loopback, memory limits)
+# - Caddy to Kanidm over TLS with ML-KEM-768 + X25519 only (tls_curves)
 # - the owner's first steps: kanidm-recover-account, kanidm login, account policy
 # - OIDC discovery through Caddy
 # - an OAuth2 public client: authorization code with PKCE (S256), userinfo
@@ -37,7 +38,7 @@ pkgs.testers.runNixOSTest {
     imports = [ ../containers/kanidm ];
 
     virtualisation.memorySize = 1536;
-    environment.systemPackages = [ pkgs.curl pkgs.jq pkgs.python3 ];
+    environment.systemPackages = [ pkgs.curl pkgs.jq pkgs.python3 pkgs.openssl ];
     networking.hosts."127.0.0.1" = [ host ];
     security.pki.certificateFiles = [ "${fixture}/ca.pem" ];
 
@@ -85,6 +86,14 @@ pkgs.testers.runNixOSTest {
     with subtest("status through Caddy, client address from X-Forwarded-For"):
         auth.wait_until_succeeds(f"curl -sf {base}/status | grep -q true")
         auth.succeed(f"curl -sf -o /dev/null {base}/ui/login")
+
+    with subtest("Caddy to Kanidm: ML-KEM-768 + X25519"):
+        # Caddy offers only x25519mlkem768 upstream (tls_curves), so the requests
+        # above prove Kanidm takes it; here the group is read off directly.
+        out = auth.succeed(
+            "openssl s_client -connect 127.0.0.1:8443 -servername ${host} -groups X25519MLKEM768 "
+            "</dev/null 2>&1")
+        assert "Negotiated TLS1.3 group: X25519MLKEM768" in out, out
 
     with subtest("recover idm_admin (the owner's first step)"):
         out = auth.succeed("kanidm-recover-account idm_admin 2>&1")
