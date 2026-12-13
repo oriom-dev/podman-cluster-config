@@ -39,6 +39,8 @@ in
   # Resource dashboard, reachable only as svc:dashboard from tag:host/tag:mobile devices.
   services.cluster-dashboard.enable = true;
   services.cluster-dashboard.tailscale.enable = true;
+  # Registered; the spent one-time auth key is not needed (owner, 2026-12-13).
+  services.cluster-dashboard.tailscale.authKey = false;
   # oriom.dev: HTTP/0.9–3 and CoAP (UDP 5683).
   services.oriom-dev.enable = true;
   # timep data collector: outbound HTTPS only, nothing published. List secrets in
@@ -63,8 +65,10 @@ in
   # no fallback admin (admin-password-hash is its recovery administrator).
   services.oriom-mail.fallbackAdmin = false;
   # Webadmin on the Tailscale tailnet (svc:mail-admin; owner's OK, 2026-12-11, tailnet
-  # only; tailscale-authkey is in secrets.yaml).
+  # only).
   services.oriom-mail.adminTailnet.enable = true;
+  # Registered; the spent one-time auth key is not needed (owner, 2026-12-13).
+  services.oriom-mail.adminTailnet.authKey = false;
   # IMAP for mail clients on 993, implicit TLS 1.3 only, public (owner's decision,
   # 2026-12-11). Accounts use TOTP, so only app passwords work there (README).
   services.oriom-mail.imap.enable = true;
