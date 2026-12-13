@@ -17,10 +17,18 @@
 # is reachable, so a broken test network cannot pass for a closed port:
 #   - a host listener on an open port is reachable, one on a closed port is not;
 #   - a loopback-published container port is not reachable;
-#   - a port published on all addresses (the `publicPortContainers` exception) is
-#     reachable without any firewall rule: Podman DNATs it in PREROUTING, so it
-#     never meets the host's INPUT filter. The container policy, not the firewall,
-#     is what keeps container ports private.
+#   - a port published on all addresses by a container in `publicPortContainers`
+#     is reachable: Podman DNATs it in PREROUTING, so it never meets the host's
+#     INPUT filter, and the published-port filter (modules/container-policy.nix)
+#     lets it through as declared;
+#   - a port Podman publishes on all addresses without that declaration (a
+#     hand-run `podman run -p`) is dropped by the published-port filter and
+#     logged, while the host itself still reaches it and a loopback-published
+#     port keeps working (Caddy's way in);
+#   - a container still reaches another machine (egress is not DNATed);
+#   - all of it again after Podman rewrote its rules, the firewall restarted and
+#     the undeclared container restarted; the filter stays when the firewall
+#     stops (fail closed).
 { pkgs, lib, ... }:
 let
   image = pkgs.dockerTools.buildImage {
@@ -48,8 +56,14 @@ let
   # port it does not. They differ only in the port.
   openPort = 18091;
   closedPort = 18092;
-  # A container published on every address, like oriom-dev's CoAP port.
+  # A container published on every address, like oriom-dev's Gopher port.
   publicPort = 18093;
+  # The same container's UDP port (oriom-dev's CoAP): only its rule is checked.
+  publicUdpPort = 18095;
+  # Published on every address by hand, without a declaration.
+  strayPort = 18094;
+  # A listener on the client for container egress.
+  clientPort = 18096;
   probeRoot = pkgs.runCommand "podman-runtime-probe" { } ''
     mkdir -p $out && echo host-listener > $out/probe
   '';
@@ -111,7 +125,7 @@ pkgs.testers.runNixOSTest {
       public = {
         image = img;
         imageFile = image;
-        ports = [ "${toString publicPort}:8000" ];
+        ports = [ "${toString publicPort}:8000" "${toString publicUdpPort}:8000/udp" ];
         cmd = [ "sh" "-c" "mkdir -p /tmp/www && echo public-ok > /tmp/www/probe && cd /tmp/www && exec python3 -m http.server 8000" ];
         extraOptions = common ++ [ "--read-only" "--tmpfs=/tmp:size=16m" ];
       };
@@ -141,6 +155,8 @@ pkgs.testers.runNixOSTest {
 
   nodes.client = { pkgs, ... }: {
     environment.systemPackages = [ pkgs.curl ];
+    networking.firewall.allowedTCPPorts = [ clientPort ];
+    systemd.services.client-listener = hostListener clientPort;
   };
 
   testScript = ''
@@ -170,14 +186,42 @@ pkgs.testers.runNixOSTest {
         # The loopback-published port: its host port is open in the firewall here,
         # so only the loopback binding keeps it away.
         t.assertEqual(client.succeed(from_client(18080)).strip(), "7", "loopback-published port answered from outside")
-        # Published on every address with no firewall rule: reachable anyway.
+        # Declared in publicPortContainers (no firewall rule): reachable.
         client.succeed("curl -sf --max-time 5 http://server:${toString publicPort}/probe | grep -F public-ok")
+        # Published on every address without a declaration: up on the host,
+        # dropped from outside.
+        server.succeed("curl -sf --max-time 5 http://127.0.0.1:${toString strayPort}/probe | grep -F stray-ok")
+        t.assertEqual(client.succeed(from_client(${toString strayPort})).strip(), "28", "undeclared published port was not dropped")
+        # A container reaches another machine.
+        server.succeed(f"podman exec app wget -q -T 5 -O - http://{client_ip}:${toString clientPort}/probe | grep -F host-listener")
+
+    def filter_first():
+        # The jump is the first rule of mangle FORWARD in both families.
+        for cmd in ["iptables", "ip6tables"]:
+            first = server.succeed(f"{cmd} -t mangle -S FORWARD | sed -n 2p").strip()
+            t.assertIn("-j oriom-dnat", first, f"{cmd} mangle FORWARD does not start with the filter")
+
+    def start_stray():
+        server.succeed(
+            "podman run -d --replace --name stray -p ${toString strayPort}:8000 ${img} "
+            + "sh -c 'mkdir -p /tmp/www && echo stray-ok > /tmp/www/probe && cd /tmp/www && exec python3 -m http.server 8000'")
+        server.wait_until_succeeds("curl -sf --max-time 5 http://127.0.0.1:${toString strayPort}/probe | grep -F stray-ok", timeout=60)
+
+    client.wait_for_unit("client-listener.service")
+    client_ip = client.succeed("ip -4 -o addr show eth1 | awk '{print $4}' | cut -d/ -f1").strip()
 
     with subtest("firewall and port bindings, seen from another machine"):
         server.wait_for_unit("host-open.service")
         server.wait_for_unit("host-closed.service")
         server.wait_for_unit("podman-public.service")
+        start_stray()
         check_reachability()
+        filter_first()
+        print(server.succeed("iptables -t mangle -S; ip6tables -t mangle -S oriom-dnat"))
+        server.succeed("iptables -t mangle -S oriom-dnat | grep -F -- '--ctproto 17 --ctorigdstport ${toString publicUdpPort}'")
+        server.succeed("iptables -t mangle -S oriom-dnat | grep -F -- '--ctproto 6 --ctorigdstport ${toString publicPort}'")
+        t.assertEqual(server.succeed("iptables -t mangle -S oriom-dnat | grep -c -- '-j RETURN'").strip(), "2")
+        server.wait_until_succeeds("journalctl -k --grep oriom-dnat-drop | grep -F 'DPT=8000'", timeout=30)
 
     with subtest("healthcheck reports healthy"):
         server.wait_until_succeeds(
@@ -204,6 +248,18 @@ pkgs.testers.runNixOSTest {
     with subtest("the same after Podman rewrote its rules and the firewall reloaded"):
         check_reachability()
         server.succeed("systemctl restart firewall.service")
+        check_reachability()
+        filter_first()
+        start_stray()
+        check_reachability()
+        filter_first()
+
+    with subtest("the filter stays when the firewall stops"):
+        server.succeed("systemctl stop firewall.service")
+        server.succeed("iptables -t mangle -S FORWARD | grep -F -- '-j oriom-dnat'")
+        t.assertEqual(client.succeed(from_client(${toString strayPort})).strip(), "28", "undeclared port reachable with the firewall stopped")
+        client.succeed("curl -sf --max-time 5 http://server:${toString publicPort}/probe | grep -F public-ok")
+        server.succeed("systemctl start firewall.service")
         check_reachability()
         print(server.succeed("nft list tables || true"))
         print(server.succeed("iptables -S | head -40 || true"))
