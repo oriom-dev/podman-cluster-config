@@ -26,6 +26,7 @@ in
     ./join.nix
     ./data-disk.nix
     ./admin-keys.nix
+    ./egress.nix
   ];
 
   options.oriom.node = {
@@ -76,6 +77,12 @@ in
       firewall.interfaces.tailscale0.allowedTCPPorts = [ 22 ];
     };
     services.openssh.openFirewall = false;
+
+    # Nothing but public IPv4 out of the uplink, and no ICMP (egress.nix).
+    oriom.egressFilter = {
+      enable = lib.mkDefault true;
+      interface = lib.mkDefault cfg.interface;
+    };
 
     # Generic image: address from KVP. Waits for the item, so a VM started before
     # provision.ps1 has pushed it simply comes up a little later.

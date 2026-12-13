@@ -184,6 +184,14 @@
           inherit (nixpkgs) lib;
           inherit inputs;
         };
+        # The worker nodes' egress filter (nodes/_base/egress.nix): blocked ranges
+        # and ICMP dropped and logged, public IPv4, DNS, the tailnet, lo and the
+        # Podman bridge not (3 QEMU VMs; needs KVM).
+        node-egress = import ./tests/node-egress.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+          inherit inputs;
+        };
         mail = import ./tests/mail.nix {
           pkgs = nixpkgs.legacyPackages.${hostSystem};
           inherit (nixpkgs) lib;
