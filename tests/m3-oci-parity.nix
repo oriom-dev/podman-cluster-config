@@ -6,7 +6,8 @@
 #  1. `podman build --timestamp 0` twice from the same context gives the same image
 #     (reproducible build identity).
 #  2. Two ways into containerd, compared by config and manifest digest:
-#     A. `podman save --format oci-archive` + `k3s ctr images import` (no registry);
+#     A. `podman save --format oci-archive` + `k3s ctr images import` with the
+#        CRI-managed label (no registry);
 #     B. `podman push` to the registry + a Pod pulling `@sha256:<manifest>`.
 #  3. User, working directory, environment and entrypoint behave the same under
 #     Podman and as a Kubernetes Pod.
@@ -114,16 +115,26 @@ pkgs.testers.runNixOSTest {
 
     with subtest("A: OCI archive imported into containerd keeps the digests"):
         node.succeed("podman save --format oci-archive -o /tmp/parity.tar localhost/parity:a")
-        node.succeed("k3s ctr -n k8s.io images import /tmp/parity.tar")
+        # Podman 6 writes the full name into the archive's index.json, and ctr keeps it.
+        t.assertEqual(
+            node.succeed("tar -xOf /tmp/parity.tar index.json | jq -r '.manifests[0].annotations[\"org.opencontainers.image.ref.name\"]'").strip(),
+            "localhost/parity:a")
+        # containerd 2.x's CRI only serves image names labelled as CRI-managed: a
+        # plain `ctr import` creates the name, but crictl and the kubelet do not see
+        # it (repoTags stays empty). k3s labels what it imports from
+        # services.k3s.images itself; a manual import has to add the label.
+        node.succeed("k3s ctr -n k8s.io images import --label io.cri-containerd.image=managed /tmp/parity.tar")
         images = json.loads(node.succeed("k3s crictl images -o json"))["images"]
         imported = [i for i in images if any("parity" in t for t in i.get("repoTags", []))]
         t.assertEqual(len(imported), 1, f"expected one imported image: {imported}")
         t.assertEqual(imported[0]["id"], config_digest, "containerd config digest differs from Podman")
-        # The name containerd gives an imported archive is not necessarily the Podman
-        # tag; Pods must use what containerd reports (or a digest).
+        t.assertEqual(imported[0]["repoTags"], ["localhost/parity:a"])
         archive_ref = imported[0]["repoTags"][0]
         print(f"M3-PARITY archive imported as {imported[0]['repoTags']}")
         archive_out = run_pod("parity-archive", archive_ref)
+        # Before B: once the kubelet has pulled this image ID under another name it
+        # no longer runs it as localhost/parity:a (last subtest).
+        implicit = run_pod("parity-implicit", archive_ref, explicit_ids=False)
 
     with subtest("B: registry push, Pod pulls by manifest digest"):
         node.succeed("podman push --tls-verify=false localhost/parity:a docker://${registry}/parity:a")
@@ -147,8 +158,24 @@ pkgs.testers.runNixOSTest {
         t.assertEqual(registry_out, podman_out)
 
     with subtest("known difference: without runAsGroup a Pod gets gid 0"):
-        implicit = run_pod("parity-implicit", archive_ref, explicit_ids=False)
         print(f"M3-PARITY implicit: {implicit}")
         t.assertEqual(implicit, podman_out.replace("gid=1000", "gid=0"))
+
+    with subtest("known difference: a kubelet-pulled image is not reused under another name"):
+        # The image is still in containerd as localhost/parity:a, but after B the
+        # kubelet holds a pull record for its ID under the registry name only and
+        # refuses the local name with pullPolicy Never. Keep one way in per image.
+        node.succeed("k3s crictl images | grep -E '^localhost/parity +a '")
+        print(node.succeed("find /var/lib/kubelet -path '*image_manager*' -type f -print -exec cat {} \\; -exec echo \\; || true"))
+        node.succeed(
+            "cat > /tmp/parity-after-pull.yaml <<'EOF'\n"
+            "apiVersion: v1\nkind: Pod\nmetadata:\n  name: parity-after-pull\n"
+            "spec:\n  restartPolicy: Never\n  containers:\n"
+            "    - name: parity\n      image: " + archive_ref + "\n      imagePullPolicy: Never\n"
+            "EOF")
+        node.succeed("kubectl apply -f /tmp/parity-after-pull.yaml")
+        node.wait_until_succeeds(
+            "[ $(kubectl get pod parity-after-pull -o jsonpath='{.status.containerStatuses[0].state.waiting.reason}') = ErrImageNeverPull ]",
+            timeout=120)
   '';
 }
