@@ -21,6 +21,9 @@
     name = "home-desktop";
     ipv4 = { address = "10.250.0.3"; gateway = "10.250.0.1"; };
     secretsHolder = true;
+    # The k3s server (containers/headscale/acl.hujson). Set on the VPS right
+    # before k3s starts here (tests/k3s-stage1-dualstack.md).
+    tags = [ "tag:worker" "tag:orchestrator" ];
   };
 
   # The node's own post-quantum age identity (nodes/_base/identity.nix), not one

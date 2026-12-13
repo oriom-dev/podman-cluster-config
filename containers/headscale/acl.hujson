@@ -1,32 +1,38 @@
 {
   // Nodes join with single-use tagged pre-auth keys, so no user owns them.
-  //   tag:ingress  kagoya-vps (public entry point, holds primary data)
-  //   tag:worker   home-desktop (lower trust, may be offline)
-  //   tag:pending  a new node before its registration PR is merged: may do nothing
-  //                and only the management terminal may reach its SSH
-  //                (nodes/README.md, bin/node-preauth.sh)
-  //   tag:admin    the management terminal (WSL NixOS on desktop-1,
-  //                bin/admin-tailnet.sh); reaches node SSH, nothing reaches it
+  //   tag:ingress       kagoya-vps (public entry point, holds primary data)
+  //   tag:worker        home-desktop (lower trust, may be offline)
+  //   tag:orchestrator  the k3s server: home-desktop, next to its tag:worker.
+  //                     Only this tag gets the k3s ports, never a plain worker.
+  //   tag:pending       a new node before its registration PR is merged: may do
+  //                     nothing and only the management terminal may reach its
+  //                     SSH (nodes/README.md, bin/node-preauth.sh)
+  //   tag:admin         the management terminal (WSL NixOS on desktop-1,
+  //                     bin/admin-tailnet.sh); reaches node SSH, nothing reaches it
+  // A node's tags are declared in oriom.node.tags (nodes/_base/node.nix).
   //
-  // k3s (migration plan stage 2): the server runs on home-desktop (tag:worker),
-  // an agent on kagoya-vps (tag:ingress). Only what k3s needs is opened, and
-  // tests/k3s-stage0.nix runs k3s over this file:
+  // k3s (migration plan stage 2): the server on tag:orchestrator, an agent on
+  // kagoya-vps (tag:ingress). Only what k3s needs is opened, and
+  // tests/k3s-stage0.nix and tests/k3s-stage1-dualstack.nix run k3s over this
+  // file:
   //   - the agent opens 6443/tcp to the API server; the server reaches the
   //     agent's kubelet back through that connection (egress-selector-mode
   //     "agent"), so no kubelet port (10250) is opened in either direction;
-  //   - flannel's wireguard-native backend sends 51820/udp both ways. It is the
-  //     only rule with tag:worker as a source towards tag:ingress. What runs
+  //   - flannel's wireguard backend sends 51820/udp both ways between the
+  //     tailnet IPv4 addresses; that one tunnel carries the Pods' IPv4 and
+  //     IPv6 (modules/k3s-node.nix), so 51821 is not opened. It is the only
+  //     rule towards tag:ingress from a tag other than tag:admin. What runs
   //     inside the tunnel (Pod traffic) is not visible here; NetworkPolicies and
   //     the hosts' firewalls guard it (tests/net-isolation.md).
-  // Everything else from tag:worker to tag:ingress stays denied.
   "tagOwners": {
     "tag:ingress": [],
     "tag:worker": [],
+    "tag:orchestrator": [],
     "tag:pending": [],
     "tag:admin": []
   },
-  // Default deny. A worker can never open a connection to the ingress node,
-  // except flannel's 51820/udp for k3s (below).
+  // Default deny. A worker can never open a connection to the ingress node; the
+  // orchestrator only flannel's 51820/udp (below).
   "acls": [
     {
       // Off-host backups: kagoya-vps pushes to the append-only restic
@@ -51,23 +57,23 @@
       "dst": ["tag:pending:22", "tag:worker:22"]
     },
     {
-      // k3s: the agent on kagoya-vps to the API server on home-desktop.
+      // k3s: the agent on kagoya-vps to the API server.
       "action": "accept",
       "proto": "tcp",
       "src": ["tag:ingress"],
-      "dst": ["tag:worker:6443"]
+      "dst": ["tag:orchestrator:6443"]
     },
     {
-      // k3s: flannel wireguard-native between the two nodes, both ways.
+      // k3s: flannel wireguard between the two nodes, both ways.
       "action": "accept",
       "proto": "udp",
       "src": ["tag:ingress"],
-      "dst": ["tag:worker:51820"]
+      "dst": ["tag:orchestrator:51820"]
     },
     {
       "action": "accept",
       "proto": "udp",
-      "src": ["tag:worker"],
+      "src": ["tag:orchestrator"],
       "dst": ["tag:ingress:51820"]
     }
   ]

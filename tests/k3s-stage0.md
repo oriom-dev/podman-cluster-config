@@ -21,7 +21,7 @@
 
 ## ACL
 
-`tests/lib/k3s-policy.nix` が作るポリシーを使う。`acl.hujson` に k3s のルール（`tag:orchestrator:6443`）がまだなければ、`tests/lib/k3s-acl-rules.hujson`（案）を末尾に足し、`tag:orchestrator` を tagOwners に足す。本番に入れたら `acl.hujson` をそのまま使う（そのときは `k3s-acl-rules.hujson` と足す処理を消す）。worker は `tag:worker,tag:orchestrator` で参加する。
+`containers/headscale/acl.hujson` をそのまま使う（`tests/lib/k3s-policy.nix`。k3s の 3 つのルールは `tag:orchestrator` 向け）。worker は `tag:worker,tag:orchestrator` で参加する。
 
 ## 流し方
 
