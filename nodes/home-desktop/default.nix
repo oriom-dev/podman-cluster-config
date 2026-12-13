@@ -14,7 +14,6 @@
   imports = [
     ../_base
     ../../containers/backup-receiver
-    ./secret-renames.nix
     ../../containers/cluster-dashboard
   ];
 

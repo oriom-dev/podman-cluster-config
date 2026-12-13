@@ -9,7 +9,6 @@ in
   imports = [
     ../common
     ./disko.nix
-    ./secret-renames.nix
     ../../containers/backup
     ../../containers/headscale
     ../../containers/caddy
