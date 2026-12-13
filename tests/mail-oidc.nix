@@ -15,7 +15,9 @@
 #   mail clients sign in);
 # - the recovery administrator still signs in with Basic, also with the OIDC
 #   directory; signing in as an account with the administrator's password
-#   (`<account>%admin`) is recorded.
+#   (`<account>%admin`) is recorded;
+# - renaming a person (Kanidm first, then the Stalwart account, and back) keeps the
+#   same Stalwart account (README "Primary address (owner)").
 { pkgs, lib, inputs, ... }:
 let
   auth = "auth.oriom.dev";
@@ -106,7 +108,9 @@ let
         # session bearer TOKEN | session basic USER PASSWORD
         auth = "Bearer " + sys.argv[3] if sys.argv[2] == "bearer" else basic(sys.argv[3], sys.argv[4])
         status, body = http("/jmap/session", auth)
-        print(json.dumps({"status": status, "username": body.get("username") if isinstance(body, dict) else None}))
+        ok = isinstance(body, dict)
+        print(json.dumps({"status": status, "username": body.get("username") if ok else None,
+                          "account": body.get("primaryAccounts", {}).get("urn:ietf:params:jmap:mail") if ok else None}))
     elif cmd == "app-password":
         # app-password TOKEN: create an app password for the token's account.
         auth = "Bearer " + sys.argv[2]
@@ -319,5 +323,81 @@ pkgs.testers.runNixOSTest {
         for user in ("idm_admin@oriom.dev%admin", "admin%idm_admin@oriom.dev"):
             r = oidc(f"imap '{user}' test-recovery-password")
             print(f"IMPERSONATE {user}: {r}")
+
+    # README "Primary address (owner)": the owner oriom becomes me in Kanidm and in
+    # Stalwart. Stalwart finds the account by <preferred_username>@oriom.dev (its name
+    # or an alias), not by the token's sub.
+    with subtest("renaming the owner: Kanidm person first, then the Stalwart account"):
+        cli = ("STALWART_URL=http://127.0.0.1:8180 STALWART_USER=admin STALWART_PASSWORD=test-recovery-password "
+               "stalwart-cli --no-color")
+
+        def accounts():
+            out = machine.succeed(f"{cli} query Account --json")
+            return [json.loads(machine.succeed(f"{cli} get Account {json.loads(line)['id']} --json"))
+                    for line in out.splitlines() if line.strip()]
+
+        def update(account_id, patch):
+            machine.succeed(f"{cli} update Account {account_id} --json '" + json.dumps(patch) + "'")
+
+        # Kanidm refuses weak passwords (names, years).
+        pw = "vX7q-Tz9m-Kp4w-Rb2n-Hd6c"
+
+        def person_token(name):
+            return machine.succeed(
+                f"KANIDM_PASSWORD='{pw}' python3 ${./kanidm-token.py} https://${auth} oriom-mail "
+                f"https://mail.oriom.dev/callback {name}").strip()
+
+        def session(tok):
+            return oidc(f"session bearer {tok}")
+
+        # Test only: a password alone (Kanidm asks for MFA by default; the VPS has it).
+        kanidm("group account-policy credential-type-minimum idm_all_persons any")
+        kanidm("person create oriom Oriom")
+        kanidm("person update oriom --mail oriom@oriom.dev")
+        kanidm("group add-members mail_users oriom")
+        out = kanidm("person credential create-reset-token oriom --ttl 600")
+        m = re.search(r"token=([A-Za-z0-9_-]+)", out)
+        assert m, out
+        reset = m.group(1)
+        machine.succeed(f"KANIDM_PERSON_PASSWORD='{pw}' python3 ${./kanidm-set-password.py} https://${auth} '{reset}'")
+
+        # The first sign-in makes the account oriom; give it the alias me (the VPS's state).
+        r = session(person_token("oriom"))
+        assert r["status"] == 200 and r["username"] == "oriom@oriom.dev", r
+        acc = r["account"]
+        owner = next(a for a in accounts() if a["name"] == "oriom")
+        dom = owner["domainId"]
+        update(owner["id"], {"aliases": {"0": {"name": "me", "domainId": dom, "enable": True}}})
+        n = len(accounts())
+        early = person_token("oriom")  # issued before the rename, used at the end
+
+        # 1. Kanidm: oriom -> me. The login me@oriom.dev is the alias: the same account.
+        kanidm("person update oriom --newname me --mail me@oriom.dev")
+        r = session(person_token("me"))
+        print("after Kanidm rename:", r)
+        assert r["status"] == 200 and r["account"] == acc, r
+        # 2. Stalwart: oriom -> me, no alias left.
+        update(owner["id"], {"name": "me", "aliases": {}})
+        r = session(person_token("me"))
+        print("after Stalwart rename:", r)
+        assert r["status"] == 200 and r["username"] == "me@oriom.dev" and r["account"] == acc, r
+        assert len(accounts()) == n, accounts()
+
+        # Rollback, in reverse order: Stalwart first (oriom with the alias me), then Kanidm.
+        update(owner["id"], {"name": "oriom", "aliases": {"0": {"name": "me", "domainId": dom, "enable": True}}})
+        r = session(person_token("me"))
+        assert r["status"] == 200 and r["account"] == acc, r
+        kanidm("person update me --newname oriom --mail oriom@oriom.dev")
+        r = session(person_token("oriom"))
+        assert r["status"] == 200 and r["username"] == "oriom@oriom.dev" and r["account"] == acc, r
+        assert len(accounts()) == n, accounts()
+
+        # Forward again, then a token issued before the Kanidm rename (preferred_username
+        # oriom, valid 15 minutes) once oriom is gone from Stalwart: recorded.
+        kanidm("person update oriom --newname me --mail me@oriom.dev")
+        update(owner["id"], {"name": "me", "aliases": {}})
+        r = session(early)
+        names = sorted(a["name"] for a in accounts())
+        print(f"EARLY-TOKEN after both renames: {r}, accounts {names}")
   '';
 }

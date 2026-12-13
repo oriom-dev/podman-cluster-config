@@ -662,25 +662,72 @@ export into 0.15); `tests/mail-migrate.nix` checks both directions.
 
 The switch of 2026-12-12 named the 1.x account after the 0.15 account name `oriom`,
 so `oriom@oriom.dev` became the account address and the primary address `me@oriom.dev`
-an alias. To make `me` the account name again and keep `oriom` as an alias (one update;
-`tests/mail-migrate.nix` checks it), on the VPS with the recovery administrator:
+an alias. The owner's decision (2026-12-13): the account and the Kanidm person become
+`me`, and `oriom@oriom.dev` goes away. The catch-all is already `me@oriom.dev`.
+
+How Stalwart finds the account: a Kanidm token's `preferred_username` (the person's
+name; `prefer-short-username`) plus `@oriom.dev`, looked up as an address, the
+account's name or one of its aliases. Not the token's `sub`. An address that matches
+no account makes a new, empty account at the sign-in. Hence the order: Kanidm
+first (while `me` is an alias, the login `me@oriom.dev` is the same account), then
+Stalwart. `tests/mail-oidc.nix` checks both steps and the rollback.
+
+1. Kanidm (on the VPS, or wherever the owner runs the kanidm CLI):
+
+   ```sh
+   kanidm login -D idm_admin
+   kanidm person update oriom --newname me --mail me@oriom.dev
+   kanidm person get me        # name: me, spn: me@auth.oriom.dev, mail: me@oriom.dev
+   ```
+
+   From now on the sign-in name on auth.oriom.dev is `me`. Passkeys, TOTP, the
+   password and group memberships stay (they belong to the person's UUID). Mail keeps
+   working, through the alias `me`.
+
+2. Wait 15 minutes (Kanidm access tokens last 15 minutes): a token issued before
+   step 1 still says `oriom`, and after step 3 it could make a new account `oriom`
+   (in the test it still reached `me`, likely through Stalwart's directory cache; not
+   something to rely on).
+   Or sign out of the webmail before step 1 and sign in again after it.
+
+3. Stalwart, with the recovery administrator (`ssh oriom.dev`):
+
+   ```sh
+   export STALWART_URL=http://127.0.0.1:8180 STALWART_USER=admin
+   read -rsp 'admin password: ' STALWART_PASSWORD; echo; export STALWART_PASSWORD
+   stalwart-cli query Account --json            # the id of the account oriom
+   stalwart-cli get Account <id> --json         # aliases: only me
+   stalwart-cli update Account <id> --json '{"name":"me","aliases":{}}'
+   stalwart-cli query Account --json            # one account, me; no oriom
+   unset STALWART_PASSWORD
+   ```
+
+   If `get` shows other aliases besides `me`, list them in `aliases` (the update
+   replaces the list). Mail to `oriom@oriom.dev` then goes to the catch-all, that is
+   still to `me@oriom.dev`; only the address is no longer the account's.
+
+What changes for the owner:
+
+- Kanidm: sign in as `me` (the passkey prompt may still show the old name until the
+  browser or authenticator refreshes it).
+- Webmail: sign in again if it asks; the account reads `me@oriom.dev`. The session
+  gateway keys sessions by the token's `sub`, so sessions stay.
+- IMAP and SMTP (mail clients): the login name becomes `me@oriom.dev`; the app passwords
+  stay valid. Change the user name in each mail client.
+- Sending from `oriom@oriom.dev` is refused (not an address of the account); identities
+  with that address in the webmail no longer work.
+
+Rollback, in reverse order (Stalwart first, so both names resolve meanwhile):
 
 ```sh
-export STALWART_URL=http://127.0.0.1:8180 STALWART_USER=admin
-read -rsp 'admin password: ' STALWART_PASSWORD; echo; export STALWART_PASSWORD
-stalwart-cli query Account --json        # the id of the account oriom
-stalwart-cli get Account <id> --json     # its aliases and their domainId
 stalwart-cli update Account <id> --json \
-  '{"name":"me","aliases":{"0":{"name":"oriom","domainId":"<domainId>","enable":true}}}'
-unset STALWART_PASSWORD
+  '{"name":"oriom","aliases":{"0":{"name":"me","domainId":"<domainId>","enable":true}}}'
+kanidm person update me --newname oriom --mail oriom@oriom.dev
 ```
 
-List every alias to keep in `aliases` (the update replaces the list). Kanidm sign-in
-keeps working while `oriom` is an alias: its login `oriom@oriom.dev` resolves to the
-account. Without the alias, Stalwart would make a new account `oriom` at the next
-sign-in, so before removing it, rename the Kanidm person to `me`. The webmail and the
-mail clients then show `me@oriom.dev` as the account; IMAP and SMTP logins with
-`oriom@oriom.dev` and an app password keep working through the alias.
+If an account `oriom` was made by mistake (a sign-in with an old token after step 3),
+`stalwart-cli query Account --json` lists it; it is empty, and the owner can delete it
+with `stalwart-cli delete Account <its id>`.
 
 ### Differences found
 
