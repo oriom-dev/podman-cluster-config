@@ -453,5 +453,25 @@ pkgs.testers.runNixOSTest {
         machine.succeed("journalctl -u oriom-mail-session -o cat | grep -q 'refresh token revoked'")
         # The cookie the browser had: the session is gone on the server.
         assert flow("token /tmp/jar1-copy")["status"] == 401
+
+    with subtest("roll back to the generation before (Stalwart's own directory)"):
+        assert flow("token /tmp/jar2")["status"] == 200
+        machine.succeed("/run/booted-system/bin/switch-to-configuration test")
+        machine.wait_for_unit("stalwart.service", timeout=600)
+        machine.wait_for_open_port(8180)
+        machine.fail("systemctl is-active oriom-mail-session.service")
+        # The same account, its mail (the one from before and the two sent since) and
+        # its app passwords stay; the password works again; no second account.
+        assert cli("query Account --json") == accounts_before
+        assert probe(f"session {USER} {OLD_PASSWORD}")["status"] == 200
+        assert probe(f"imap {USER} {app_password}")["login"]
+        r = probe(f"count {USER} {OLD_PASSWORD}")
+        print(f"ROLLBACK-COUNT: {r}")
+        assert r["total"] >= 1, r
+        conf = json.loads(machine.succeed(f"curl -sf --resolve mail.oriom.dev:443:{eth1} https://mail.oriom.dev/config.json"))
+        assert conf["signIn"] == "authorize", conf
+        assert flow("get /session/login")["status"] == 404
+        # Kanidm tokens are no longer accepted.
+        assert flow(f"jmap {tok}")["status"] == 401
   '';
 }
