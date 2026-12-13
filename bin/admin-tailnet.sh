@@ -12,6 +12,11 @@
 # First login: the owner issues a key on the VPS and pipes it in, so it is never
 # printed:  bin/node-preauth.sh tag:admin --stdout | bin/admin-tailnet.sh up
 #
+# `up` starts tailscaled with every descriptor above stderr closed, so running it
+# under a deploy lock (`flock LOCK cmd`) does not keep the lock after cmd ends
+# (tests/admin-tailnet-fds.sh). Other long-lived processes started under a lock
+# need the same care: prefer `flock -o LOCK cmd`, which keeps the lock out of cmd.
+#
 # Needs tailscale and tailscaled: outside the devShell the script re-runs itself
 # under `nix shell` with the repository's nixpkgs.
 set -euo pipefail
@@ -31,13 +36,28 @@ ts() { tailscale --socket="$socket" "$@"; }
 
 running() { [[ -S $socket ]] && ts status --json >/dev/null 2>&1; }
 
+close_inherited_fds() { # every descriptor above stderr, in the calling (sub)shell
+  local fd
+  for fd in /proc/self/fd/*; do
+    fd=${fd##*/}
+    [[ $fd =~ ^[0-9]+$ ]] && ((fd > 2)) && eval "exec $fd>&-"
+  done
+  return 0
+}
+
 case ${1:-} in
   up)
     install -d -m 0700 "$state"
     if ! running; then
       rm -f "$socket"
-      setsid tailscaled --tun=userspace-networking --statedir="$state" --socket="$socket" \
-        --port=0 >"$state/tailscaled.log" 2>&1 < /dev/null &
+      # The daemon outlives this script, so it must not keep a descriptor it
+      # inherited: a caller's `flock` lock (fd 3 and up) would stay held until
+      # `down`, and every later deploy would wait for it.
+      (
+        close_inherited_fds
+        exec setsid tailscaled --tun=userspace-networking --statedir="$state" --socket="$socket" \
+          --port=0 >"$state/tailscaled.log" 2>&1 < /dev/null
+      ) &
       echo $! > "$state/tailscaled.pid"
       for _ in $(seq 50); do running && break; sleep 0.2; done
       running || { echo "tailscaled did not start; see $state/tailscaled.log" >&2; exit 1; }

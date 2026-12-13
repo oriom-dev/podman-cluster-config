@@ -39,7 +39,9 @@ Owner gates are marked 🔑. Everything else is a script.
    `provision.ps1 -VmName kytos-home-desktop -Action SetJoinKey` and paste. The node
    joins as `tag:pending`. Then `-Action ClearJoinKey`.
 4. Management terminal: `bin/admin-tailnet.sh up` (the first time:
-   🔑 `bin/node-preauth.sh tag:admin --stdout | bin/admin-tailnet.sh up`), then
+   🔑 `bin/node-preauth.sh tag:admin --stdout | bin/admin-tailnet.sh up`;
+   bring it up before taking a deploy lock, or take the lock with
+   `flock -o LOCK cmd` so a daemon started by cmd does not keep it), then
    `bin/node-bundle.sh home-desktop-next <tailnet IP>`. It writes
    `nodes/home-desktop-next/bundle.json` and prints the fingerprint, the
    known_hosts line and the `.sops.yaml` key.
