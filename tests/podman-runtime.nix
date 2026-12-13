@@ -60,8 +60,10 @@ let
   publicPort = 18093;
   # The same container's UDP port (oriom-dev's CoAP): only its rule is checked.
   publicUdpPort = 18095;
-  # Published on every address by hand, without a declaration.
+  # Published on every address by hand, without a declaration: one container on
+  # the default network (bridge podman0), one on testnet (podman1).
   strayPort = 18094;
+  strayNetPort = 18097;
   # A listener on the client for container egress.
   clientPort = 18096;
   probeRoot = pkgs.runCommand "podman-runtime-probe" { } ''
@@ -190,22 +192,26 @@ pkgs.testers.runNixOSTest {
         client.succeed("curl -sf --max-time 5 http://server:${toString publicPort}/probe | grep -F public-ok")
         # Published on every address without a declaration: up on the host,
         # dropped from outside.
-        server.succeed("curl -sf --max-time 5 http://127.0.0.1:${toString strayPort}/probe | grep -F stray-ok")
-        t.assertEqual(client.succeed(from_client(${toString strayPort})).strip(), "28", "undeclared published port was not dropped")
+        for port in [${toString strayPort}, ${toString strayNetPort}]:
+            server.succeed(f"curl -sf --max-time 5 http://127.0.0.1:{port}/probe | grep -F stray-ok")
+            t.assertEqual(client.succeed(from_client(port)).strip(), "28", f"undeclared published port {port} was not dropped")
         # A container reaches another machine.
         server.succeed(f"podman exec app wget -q -T 5 -O - http://{client_ip}:${toString clientPort}/probe | grep -F host-listener")
 
     def filter_first():
-        # The jump is the first rule of mangle FORWARD in both families.
+        # The jump (into Podman bridges only) is the first rule of mangle FORWARD
+        # in both families.
         for cmd in ["iptables", "ip6tables"]:
             first = server.succeed(f"{cmd} -t mangle -S FORWARD | sed -n 2p").strip()
+            t.assertIn("-o podman+", first, f"{cmd} mangle FORWARD does not start with the filter")
             t.assertIn("-j oriom-dnat", first, f"{cmd} mangle FORWARD does not start with the filter")
 
     def start_stray():
-        server.succeed(
-            "podman run -d --replace --name stray -p ${toString strayPort}:8000 ${img} "
-            + "sh -c 'mkdir -p /tmp/www && echo stray-ok > /tmp/www/probe && cd /tmp/www && exec python3 -m http.server 8000'")
-        server.wait_until_succeeds("curl -sf --max-time 5 http://127.0.0.1:${toString strayPort}/probe | grep -F stray-ok", timeout=60)
+        for name, port, net in [("stray", ${toString strayPort}, "podman"), ("stray-net", ${toString strayNetPort}, "testnet")]:
+            server.succeed(
+                f"podman run -d --replace --name {name} --network={net} -p {port}:8000 ${img} "
+                + "sh -c 'mkdir -p /tmp/www && echo stray-ok > /tmp/www/probe && cd /tmp/www && exec python3 -m http.server 8000'")
+            server.wait_until_succeeds(f"curl -sf --max-time 5 http://127.0.0.1:{port}/probe | grep -F stray-ok", timeout=60)
 
     client.wait_for_unit("client-listener.service")
     client_ip = client.succeed("ip -4 -o addr show eth1 | awk '{print $4}' | cut -d/ -f1").strip()
@@ -214,6 +220,7 @@ pkgs.testers.runNixOSTest {
         server.wait_for_unit("host-open.service")
         server.wait_for_unit("host-closed.service")
         server.wait_for_unit("podman-public.service")
+        server.wait_for_unit("podman-testnet.service")
         start_stray()
         check_reachability()
         filter_first()
@@ -221,7 +228,8 @@ pkgs.testers.runNixOSTest {
         server.succeed("iptables -t mangle -S oriom-dnat | grep -F -- '--ctproto 17 --ctorigdstport ${toString publicUdpPort}'")
         server.succeed("iptables -t mangle -S oriom-dnat | grep -F -- '--ctproto 6 --ctorigdstport ${toString publicPort}'")
         t.assertEqual(server.succeed("iptables -t mangle -S oriom-dnat | grep -c -- '-j RETURN'").strip(), "2")
-        server.wait_until_succeeds("journalctl -k --grep oriom-dnat-drop | grep -F 'DPT=8000'", timeout=30)
+        server.wait_until_succeeds("journalctl -k --grep oriom-dnat-drop | grep -F 'OUT=podman0' | grep -F 'DPT=8000'", timeout=30)
+        server.wait_until_succeeds("journalctl -k --grep oriom-dnat-drop | grep -F \"OUT=$(podman network inspect testnet --format '{{.NetworkInterface}}')\"", timeout=30)
 
     with subtest("healthcheck reports healthy"):
         server.wait_until_succeeds(
