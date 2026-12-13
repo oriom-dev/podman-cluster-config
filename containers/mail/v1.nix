@@ -187,12 +187,15 @@ let
       admin = listener "admin" "http" [ "127.0.0.1:${toString ts.port}" ] { };
     }))
 
-    # Logs to the journal; failed logins at info (address and login name).
+    # Logs to the journal; failed logins at info (address and login name), and each
+    # outgoing connection (domain, MX, local and remote address: shows which route
+    # and address family a delivery used; a few lines per message sent).
     (reconcile "Tracer" [ "@type" ] {
       journal = { "@type" = "Journal"; enable = true; level = "info"; };
     })
     (upsert "EventTracingLevel" [ "event" ] {
       auth-failed = { event = "auth.failed"; level = "info"; };
+      delivery-connect = { event = "delivery.connect"; level = "info"; };
     })
     # No ban for failed logins (owner's decision, 2026-12-11; see default.nix).
     (update "Security" { authBanRate = null; })
@@ -259,6 +262,32 @@ let
         maxMxHosts = 5;
         maxMultihomed = 2;
       };
+      # Google's MX (Gmail, Google Workspace) over IPv4 only: Gmail judges IPv6
+      # senders more strictly, and the IPv6 address had a poor reputation there
+      # (owner's decision, 2026-12-13). Defined always; used only by the rule below.
+      mx-ipv4 = {
+        "@type" = "Mx";
+        name = "mx-ipv4";
+        description = "MX delivery route, IPv4 only (Google)";
+        ipLookupStrategy = "v4Only";
+        maxMxHosts = 5;
+        maxMultihomed = 2;
+      };
+    })
+    # Which route a recipient takes. Written in full every time (also Stalwart's own
+    # default when googleIPv4Only is off), so switching the option back undoes it.
+    # The route is chosen per recipient domain, before the MX lookup, so the rule
+    # looks the MX up itself (dns_query, through Stalwart's DNS cache). Its result is
+    # a list of host names; substring() turns it into one string, one host per line.
+    # Any MX under google.com or googlemail.com picks mx-ipv4. If the lookup fails
+    # (no MX record), Stalwart uses its built-in MX route (IPv4 first).
+    (update "MtaOutboundStrategy" {
+      route = exprIf ([
+        [ "is_local_domain(rcpt_domain)" "'local'" ]
+      ] ++ lib.optionals (cfg.outboundIPv6 && cfg.googleIPv4Only) [
+        [ "contains_ignore_case(substring(dns_query(rcpt_domain, 'mx'), 0, 4096), '.google.com')" "'mx-ipv4'" ]
+        [ "contains_ignore_case(substring(dns_query(rcpt_domain, 'mx'), 0, 4096), '.googlemail.com')" "'mx-ipv4'" ]
+      ]) "'mx'";
     })
     (upsert "MtaConnectionStrategy" [ "name" ] {
       default = {

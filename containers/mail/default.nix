@@ -449,6 +449,17 @@ in
       '';
     };
 
+    googleIPv4Only = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Stalwart 1.x with outboundIPv6: deliver to domains whose MX is Google's
+        (google.com, googlemail.com: Gmail and Google Workspace) over IPv4 only; other
+        domains keep IPv6 first. Off: every domain IPv6 first. Either way the plan
+        writes the whole route rule, so turning it off and deploying undoes it.
+      '';
+    };
+
     fallbackAdmin = lib.mkOption {
       type = lib.types.bool;
       default = true;

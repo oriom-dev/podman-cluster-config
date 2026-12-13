@@ -16,6 +16,8 @@
 # - port 25: catch-all for oriom.dev, the ingest script's headers and the category
 #   filing, relay refused; the Gmail copy is queued for the copy-to address;
 # - port 465: login, From check (oriom-submit), local delivery;
+# - outbound routes: a domain whose MX is Google's (google.com, googlemail.com) is
+#   delivered over IPv4 only, another one IPv6 first (MX records from dnsmasq);
 # - IMAP 993: TLS 1.3 only;
 # - Caddy publishes JMAP only;
 # - the web interface on the tailnet host (adminTailnet, without the sidecar): its
@@ -182,11 +184,12 @@ let
   adminHost = "mail-admin.tailc8f497.ts.net";
   caddyCurl = "curl -sk --resolve mail.oriom.dev:443:$(ip -4 -o addr show dev eth1 | tr -s ' ' | cut -d' ' -f4 | cut -d/ -f1)";
   certDir = "/var/lib/mail-test-cert";
+  mxIPv6 = "fd25::25";
 in
 pkgs.testers.runNixOSTest {
   name = "mail1";
 
-  nodes.mail = { lib, ... }: {
+  nodes.mail = { config, lib, ... }: {
     imports = [
       ../hosts/common
       inputs.sops-nix.nixosModules.sops
@@ -208,6 +211,9 @@ pkgs.testers.runNixOSTest {
       certificate = { cert = "${certDir}/cert.pem"; key = "${certDir}/key.pem"; };
       caddyLocalCerts = true;
       sourceAddresses.ipv4 = "127.0.0.1";
+      sourceAddresses.ipv6 = "::1";
+      # IPv6 first, Google's MX over IPv4 only (googleIPv4Only, the default).
+      outboundIPv6 = true;
       v1.catchAllAddress = "owner@oriom.dev";
       # The admin listener on 127.0.0.1:8181 and the web interface's client; the
       # sidecar itself (tailscaled) is off below (no tailnet here).
@@ -246,6 +252,30 @@ pkgs.testers.runNixOSTest {
         install -D -m 0400 ${fixture}/tls-key-a.pem ${certDir}/key.pem
       fi
     '';
+
+    # Stalwart's resolver (127.0.0.1:53, above): MX records for the outbound routes.
+    # gtest.test and gmtest.test have Google's MX names, other.test does not; every
+    # MX host is this VM (eth1's IPv4 and an extra IPv6), so Stalwart connects to
+    # its own port 25 (and is refused as a relay there). Names under these domains
+    # that are not listed get NXDOMAIN (TLSA, MTA-STS); others are refused.
+    networking.interfaces.eth1.ipv6.addresses = [ { address = mxIPv6; prefixLength = 64; } ];
+    services.dnsmasq = {
+      enable = true;
+      resolveLocalQueries = false;
+      settings = {
+        listen-address = "127.0.0.1";
+        bind-interfaces = true;
+        no-resolv = true;
+        local = [ "/test/" "/google.com/" "/googlemail.com/" ];
+        mx-host = [
+          "gtest.test,gmail-smtp-in.l.google.com,5"
+          "gmtest.test,aspmx2.googlemail.com,10"
+          "other.test,mx.other.test,10"
+        ];
+        host-record = map (h: "${h},${config.networking.primaryIPAddress},${mxIPv6}")
+          [ "gmail-smtp-in.l.google.com" "aspmx2.googlemail.com" "mx.other.test" ];
+      };
+    };
 
     systemd.services.podman-mail-admin-ts.enable = lib.mkForce false;
 
@@ -362,6 +392,33 @@ pkgs.testers.runNixOSTest {
         out = send("465 shop.amazon@oriom.dev forged-from", "MAILTEST_HEADER_FROM='Other <other@example.com>'")
         assert out.startswith("data-refused 5") or out.startswith("error 5"), out
         mail.wait_until_succeeds("mailtest list | jq -e 'has(\"submitted\")'", timeout=60)
+
+    with subtest("outbound routes: Google's MX over IPv4 only, other MX IPv6 first"):
+        rules = cli("get MtaOutboundStrategy --json")
+        print(rules)
+        assert "mx-ipv4" in rules and "googlemail.com" in rules, rules
+        routes = cli("query MtaRoute --json")
+        assert "mx-ipv4" in routes, routes
+        for rcpt in ("someone@gtest.test", "someone@gmtest.test", "someone@other.test"):
+            assert send(f"465 {rcpt} out-{rcpt.split('@')[1]}") == "accepted", rcpt
+        v4 = "${nodes.mail.networking.primaryIPAddress}"
+        def connects():
+            out = mail.succeed("journalctl -u stalwart.service -o json --output-fields=MESSAGE,DOMAIN,REMOTEIP,LOCALIP,HOSTNAME")
+            seen = {}
+            for line in out.splitlines():
+                e = json.loads(line)
+                if e.get("MESSAGE") == "Connecting to remote server" and e.get("DOMAIN", "").endswith(".test"):
+                    seen.setdefault(e["DOMAIN"], []).append((e.get("HOSTNAME"), e.get("LOCALIP"), e.get("REMOTEIP")))
+            return seen
+        for _ in range(60):
+            seen = connects()
+            if len(seen) == 3:
+                break
+            time.sleep(2)
+        print(json.dumps(seen, indent=1))
+        for dom in ("gtest.test", "gmtest.test"):
+            assert all(r == v4 and l == "127.0.0.1" for _, l, r in seen[dom]), (dom, seen[dom])
+        assert seen["other.test"][0][2] == "${mxIPv6}" and seen["other.test"][0][1] == "::1", seen["other.test"]
 
     with subtest("IMAP 993: TLS 1.3 only"):
         r13 = json.loads(mail.succeed("mailtest tls 1.3"))
