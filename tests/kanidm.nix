@@ -1,7 +1,8 @@
 # VM test for containers/kanidm: Kanidm behind Caddy at https://auth.oriom.dev.
 #
 # - startup with the hardening of the module (TLS listener on loopback, memory limits)
-# - Caddy to Kanidm over TLS with ML-KEM-768 + X25519 only (tls_curves)
+# - Caddy to Kanidm over TLS with ML-KEM-768 + X25519 only (tls_curves), and the
+#   public site the same (classical groups and TLS 1.2 refused)
 # - the owner's first steps: kanidm-recover-account, kanidm login, account policy
 # - OIDC discovery through Caddy
 # - an OAuth2 public client: authorization code with PKCE (S256), userinfo
@@ -94,6 +95,19 @@ pkgs.testers.runNixOSTest {
             "openssl s_client -connect 127.0.0.1:8443 -servername ${host} -groups X25519MLKEM768 "
             "</dev/null 2>&1")
         assert "Negotiated TLS1.3 group: X25519MLKEM768" in out, out
+
+    with subtest("public site: ML-KEM-768 + X25519 only"):
+        out = auth.succeed(
+            "openssl s_client -connect 127.0.0.1:443 -servername ${host} -groups X25519MLKEM768 "
+            "</dev/null 2>&1")
+        assert "Negotiated TLS1.3 group: X25519MLKEM768" in out, out
+        for groups in ("X25519", "X25519:P-256:P-384", "P-256"):
+            auth.fail(
+                f"openssl s_client -connect 127.0.0.1:443 -servername ${host} -groups {groups} "
+                "</dev/null >/dev/null 2>&1")
+        auth.fail(
+            "openssl s_client -connect 127.0.0.1:443 -servername ${host} -tls1_2 "
+            "</dev/null >/dev/null 2>&1")
 
     with subtest("recover idm_admin (the owner's first step)"):
         out = auth.succeed("kanidm-recover-account idm_admin 2>&1")

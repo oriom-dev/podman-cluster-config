@@ -207,6 +207,13 @@ in
       services.caddy.virtualHosts.${hostname} = {
         useACMEHost = lib.mkIf (!cfg.caddyLocalCerts) hostname;
         extraConfig = ''
+          # Public, but post-quantum only (owner's decision, 2026-12-13): browsers from
+          # Chrome 131, Firefox 132 and Safari 26, Stalwart (rustls) and Python's
+          # OpenSSL 3.5 offer ML-KEM-768 + X25519; older clients are refused. The
+          # certificate comes from security.acme (HTTP-01 on port 80), not from TLS.
+          tls {
+            curves x25519mlkem768
+          }
           reverse_proxy https://127.0.0.1:${toString cfg.port} {
             # Kanidm's certificate is the one for ${hostname}; verify it by name.
             transport http {

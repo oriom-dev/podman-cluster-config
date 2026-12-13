@@ -19,7 +19,17 @@
     };
   };
 
+  # Post-quantum TLS only (owner's decision, 2026-12-13): the only clients are the
+  # tailnet's tailscale daemons (Go >= 1.24 offers ML-KEM-768 + X25519; ts2021's Noise
+  # rides inside). Let's Encrypt validates over HTTP-01 on port 80: the TLS-ALPN-01
+  # validator would have to speak ML-KEM on 443, which nobody promises.
   services.caddy.virtualHosts."headscale.oriom.dev".extraConfig = ''
+    tls {
+      curves x25519mlkem768
+      issuer acme {
+        disable_tlsalpn_challenge
+      }
+    }
     reverse_proxy 127.0.0.1:8080
   '';
 }
