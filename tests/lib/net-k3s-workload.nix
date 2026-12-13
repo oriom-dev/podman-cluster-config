@@ -1,11 +1,15 @@
-# Images and manifests for tests/net-isolation.nix.
+# Images and manifests for tests/net-isolation.nix (and the images, CoreDNS and
+# helpers for tests/k3s-stage0.nix).
 #
 # The workload is declared once (`services`: where each Deployment runs;
 # `edges`: who may open connections to whom) and the NetworkPolicies are
 # generated from it, two per edge: egress on the client, ingress on the server.
 # Moving a service means changing its `node` only; the policies select Pods by
 # label, so they do not change.
-{ pkgs, lib }:
+#
+# dnsForward: upstream resolvers for names outside the cluster (CoreDNS
+# `forward`). Empty: no forwarding, as in net-isolation (no internet).
+{ pkgs, lib, dnsForward ? [ ] }:
 let
   serve = pkgs.writeShellScriptBin "serve" ''
     # :8000 answers HTTP with "<pod> <node> from <peer address>"; :8001 streams 2 MB.
@@ -231,6 +235,7 @@ let
             pods insecure
             fallthrough in-addr.arpa ip6.arpa
         }
+        ${lib.optionalString (dnsForward != [ ]) "forward . ${lib.concatStringsSep " " dnsForward}"}
         cache 30
         loop
         reload
@@ -318,6 +323,7 @@ let
 in
 {
   inherit imageRef caddyImageRef webAClusterIP services edges coredns;
+  inherit deployment service toYAML appLabel tcpPorts basePolicies;
   corednsVersion = pkgs.coredns.version;
 
   # Also the pause image (the entrypoint just sleeps).

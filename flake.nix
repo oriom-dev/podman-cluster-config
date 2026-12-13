@@ -151,6 +151,14 @@
           pkgs = nixpkgs.legacyPackages.${hostSystem};
           inherit (nixpkgs) lib;
         };
+        # The k3s migration's checks before production (plan §6) on the production
+        # Headscale policy: the k3s ACL rules, wireguard-native, IPv6, CoreDNS
+        # forward, host Caddy to Pods, node authorization, the egress filter,
+        # server memory (3 QEMU VMs, about 4.5 GB of RAM; needs KVM).
+        k3s-stage0 = import ./tests/k3s-stage0.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+        };
         # The production container patterns (ports, networks, volumes,
         # healthchecks) on the pinned Podman, behind the real host firewall
         # (2 QEMU VMs; needs KVM; a few minutes).
