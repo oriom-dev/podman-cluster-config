@@ -558,25 +558,54 @@ Kanidm password itself never works for Basic, IMAP or SMTP. Mail clients use app
 passwords made in the 1.x account (JMAP `x:AppPassword` or the webui). The recovery
 administrator stays the way in when Kanidm is down.
 
-1. In Kanidm: `kanidm system oauth2 create-public oriom-mail 'Mail' https://mail.oriom.dev`,
-   `add-redirect-url`, `update-scope-map oriom-mail <group> openid email profile` and
-   `prefer-short-username oriom-mail` (the login becomes `<name>@oriom.dev`). Kanidm
-   accepts URN scopes in a scope map. A token without Stalwart's scopes
-   (`unscopedTokens = "interoperable"`, default) reads and sends mail but cannot manage
-   the account: to make app passwords, add `urn:ietf:params:oauth:scope:mail
-   urn:stalwart:oauth:scope:security` to the scope map and request both scopes (a
-   token with any scope gets only the scopes it carries). The app password itself must
-   ask for no more than the token has: `permissions: {"@type": "Replace", ...}` with
-   the mail permissions (`tests/mail-oidc.nix` has the list), not the default
-   "same as the account".
-2. Set `v1.oidc.issuerUrl = "https://auth.oriom.dev/oauth2/openid/oriom-mail"` and
-   `audiences = [ "oriom-mail" ]`. Kanidm has one issuer per client and Stalwart takes
-   one, so the webmail signs in with this same client (`oauthClientId = "oriom-mail"`,
-   callback `https://mail.oriom.dev/session/callback`, a gateway on this host keeps
-   the refresh token behind a `__Host-` cookie; planned, see the webmail README).
+1. In Kanidm: a confidential client `oriom-mail` (`kanidm system oauth2 create`, not
+   `create-public`: the gateway keeps its secret), the redirect URL
+   `https://mail.oriom.dev/session/callback`, a scope map for the mail group with
+   `openid email profile urn:ietf:params:oauth:scope:mail
+   urn:ietf:params:oauth:scope:contacts urn:ietf:params:oauth:scope:calendars`, and
+   `prefer-short-username oriom-mail` (the login becomes `<name>@oriom.dev`, which
+   must be the existing account's name, or Stalwart makes a new account at the first
+   sign-in). PKCE stays required (Kanidm's default). The secret
+   (`show-basic-secret`) goes into secrets.yaml as `client-secret`.
+   A token without Stalwart's scopes (`unscopedTokens = "interoperable"`, default)
+   reads and sends mail but cannot manage the account; the gateway asks for mail,
+   contacts and calendars only, so the page's token cannot make app passwords
+   (`urn:stalwart:oauth:scope:security` would allow it; `tests/mail-oidc.nix` shows
+   how, with the app password's permissions limited to the token's).
+2. Set `v1.oidc.enable`, `v1.oidc.issuerUrl =
+   "https://auth.oriom.dev/oauth2/openid/oriom-mail"`, `audiences = [ "oriom-mail" ]`
+   and `session.enable` (with `"client-secret"` in `secrets`). Kanidm has
+   one issuer per client and Stalwart takes one, so the gateway signs in with this
+   same client.
 3. Stalwart reads the provider's metadata only when it starts or reloads (30 seconds of
    retries). If the client did not exist or Kanidm was down then, Bearer logins get
    HTTP 500 ("Store not configured") until `systemctl restart stalwart`.
+
+#### Sign-in with Kanidm (stages 5 and 6)
+
+With `session.enable` the webmail signs in on Kanidm's own pages: the gateway
+`oriom-mail-session` (session.nix, session-gateway.py; 127.0.0.1:8190) owns
+`https://mail.oriom.dev/session/*`, and Caddy no longer publishes Stalwart's own
+sign-in (`/login`, `/api/auth`, `/auth/token`, `/auth/revoke`). The gateway is the
+confidential client (secret, PKCE S256, nonce; the state is bound to the browser by a
+10-minute `__Host-` cookie and used once), keeps the refresh token, and gives the page
+short access tokens (`POST /session/token`, only with the page's Origin and
+`X-Oriom-Session: 1`). The session cookie is `__Host-oriom-mail-session`, HttpOnly,
+Secure, SameSite=Lax, Path=/, 30 days at most, ended after 14 days without use. Its
+database (`/var/lib/private/oriom-mail-session`) keeps the SHA-256 of the cookie and
+the tokens encrypted with a key derived from the cookie, so a copy of it opens no
+session. Logout revokes the refresh token at Kanidm.
+
+Kanidm also ends the session: a refresh needs the Kanidm login session that started
+it (the account policy's `auth-expiry`), and Kanidm's own refresh token lasts 16 hours
+without use unless `kanidm system oauth2 set-refresh-token-expiry` changes it.
+
+What stops working with the OIDC directory: the account password for Basic (IMAP,
+SMTP, CalDAV/CardDAV, JMAP), Stalwart's own sign-in page for the account (also the
+tailnet `/account`: it sends the account to Kanidm with a client Kanidm does not
+have), and Stalwart's passkeys ("not available for accounts in an external
+directory"; passkeys belong in Kanidm). What keeps working: app passwords made
+before, the recovery administrator (also `<account>%admin`), mail delivery.
 
 ### Moving 0.15 → 1.x (path B: a new 1.x, mail copied with vandelay)
 

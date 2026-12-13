@@ -9,12 +9,13 @@
 # Three VMs on one link that plays the internet, with public-looking addresses
 # from TEST-NET-2 (the test network's 192.168.1.0/24 is a range the worker's
 # egress filter drops):
-#   - `internet` (198.51.100.1): Headscale with containers/headscale/acl.hujson,
-#     DNS on 1.1.1.1 and 9.9.9.9, a web server; it also holds 10.250.0.1, a
-#     blocked range for the worker.
+#   - `internet` (198.51.100.1): Headscale with containers/headscale/acl.hujson
+#     (plus tests/lib/k3s-acl-rules.hujson while those rules are not in it), DNS
+#     on 1.1.1.1 and 9.9.9.9, a web server; it also holds 10.250.0.1, a blocked
+#     range for the worker.
 #   - `worker` (198.51.100.3, home-desktop): hosts/common, IPv6 off and the
 #     egress filter of nodes/_base (when that module exists) as on the node,
-#     tag:worker, the k3s server.
+#     tag:worker and tag:orchestrator, the k3s server.
 #   - `ingress` (198.51.100.2, kagoya-vps): hosts/common with IPv6, tag:ingress,
 #     a k3s agent, Caddy on the host (not in a Pod) in front of Services.
 # k3s uses tailscale0 as its only underlay, flannel's wireguard-native backend,
@@ -56,8 +57,8 @@ let
     mkdir -p $out && cp cert.pem key.pem $out
   '';
 
-  # The production policy, k3s rules included.
-  policy = ../containers/headscale/acl.hujson;
+  # The production policy with the k3s rules (tests/lib/k3s-policy.nix).
+  policy = import ./lib/k3s-policy.nix { inherit pkgs lib; };
 
   # The egress filter of the generic node (item 106). Used when the module exists.
   egressModule = ../nodes/_base/egress.nix;
@@ -318,7 +319,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("(1) the ACL: the k3s ports pass, nothing else does"):
         enroll(ingress, "${ingressIP}", "tag:ingress")
-        enroll(worker, "${workerIP}", "tag:worker")
+        enroll(worker, "${workerIP}", "tag:worker,tag:orchestrator")
         ingress.wait_until_succeeds("tailscale ping -c 1 ${workerIP}", timeout=60)
         mem(worker, "k3s", "k3s|containerd", "before k3s")
         mem(ingress, "k3s", "k3s|containerd", "before k3s")

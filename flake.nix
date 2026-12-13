@@ -32,7 +32,7 @@
     # The webmail (static site) served at https://mail.oriom.dev/ (containers/mail).
     # Pinned like timep: move the rev only after a review. Private, fetched over SSH.
     webmail = {
-      url = "git+ssh://git@gitlab.com/oriom/webmail?rev=a5dee850f68d65331e449c2025e78f85ce1e46e1";
+      url = "git+ssh://git@gitlab.com/oriom/webmail?rev=20a56a3e4de0d8e3991138b97a5e3f1097c2e65b";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
@@ -159,6 +159,13 @@
           pkgs = nixpkgs.legacyPackages.${hostSystem};
           inherit (nixpkgs) lib;
         };
+        # The next stage on modules/k3s-node.nix: tag:orchestrator, a dual-stack
+        # cluster with home-desktop's uplink kept free of IPv6 (4 QEMU VMs, about
+        # 5 GB of RAM; needs KVM; about 16 minutes).
+        k3s-stage1-dualstack = import ./tests/k3s-stage1-dualstack.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+        };
         # The production container patterns (ports, networks, volumes,
         # healthchecks) on the pinned Podman, behind the real host firewall
         # (2 QEMU VMs; needs KVM; a few minutes).
@@ -218,6 +225,13 @@
           inherit (nixpkgs) lib;
           inherit inputs;
         };
+        # Stages 5 and 6: the webmail's sign-in with Kanidm through the gateway at
+        # /session/*, Stalwart switched to Kanidm as its directory (1 QEMU VM; needs KVM).
+        mail-session = import ./tests/mail-session.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+          inherit inputs;
+        };
         # Stalwart 1.x with Kanidm as its directory: bearer tokens, app passwords,
         # the recovery administrator (1 QEMU VM; needs KVM).
         mail-oidc = import ./tests/mail-oidc.nix {
@@ -250,6 +264,17 @@
             node-bundles = nixpkgs.legacyPackages.${hostSystem}.writeText "node-bundles"
               (builtins.toJSON (nixpkgs.lib.mapAttrs (_: b: b.fingerprint)
                 (nodeBundles.load ./nodes)));
+            # oriom.node.tags: every declared tag is owned in the Headscale policy.
+            node-tags =
+              let
+                acl = builtins.readFile ./containers/headscale/acl.hujson;
+                nodes = nixpkgs.lib.filterAttrs (_: h: h.config ? oriom.node.tags) nixosConfigurations;
+                tags = nixpkgs.lib.mapAttrs (n: h: map
+                  (tag: if nixpkgs.lib.hasInfix "\"${tag}\": [" acl then tag
+                    else throw "${n}: ${tag} is not in containers/headscale/acl.hujson's tagOwners")
+                  h.config.oriom.node.tags) nodes;
+              in
+              nixpkgs.legacyPackages.${hostSystem}.writeText "node-tags" (builtins.toJSON tags);
             # Roadmap M3 PoC in disposable QEMU VMs (needs KVM; several minutes).
             m3-k3s-poc = import ./tests/m3-k3s-poc.nix {
               pkgs = nixpkgs.legacyPackages.${hostSystem};

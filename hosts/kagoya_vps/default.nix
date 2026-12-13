@@ -53,7 +53,7 @@ in
   # OK, 2026-12-11).
   services.oriom-mail.enable = true;
   services.oriom-mail.directInbound = true;
-  services.oriom-mail.secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" "mail-recovery-admin" ];
+  services.oriom-mail.secrets = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" "mail-copy-to" "mail-recovery-admin" "client-secret" ];
   # No copy to the owner's Gmail (owner's decision, 2026-12-13): Gmail rate-limited the
   # copies as unsolicited (421 UnsolicitedRateLimitError). mail-copy-to may stay in
   # secrets.yaml and in the list above; set this to true to turn the copy back on.
@@ -92,6 +92,17 @@ in
   # owner's OK (new public paths).
   services.oriom-mail.webmail.enable = true;
   services.oriom-mail.webmail.package = inputs.webmail.packages.x86_64-linux.webmail;
+  # Stages 5 and 6 (owner's OK, 2026-12-13): the webmail signs in on Kanidm's pages
+  # through the gateway at /session/* (client oriom-mail, client-secret), and Stalwart
+  # takes Kanidm as its directory: the account password no longer works for Basic
+  # (IMAP, SMTP); app passwords and the recovery administrator do (README "Sign-in with
+  # Kanidm"). Rolling back to the generation before restores Stalwart's own directory.
+  services.oriom-mail.v1.oidc = {
+    enable = true;
+    issuerUrl = "https://auth.oriom.dev/oauth2/openid/oriom-mail";
+    audiences = [ "oriom-mail" ];
+  };
+  services.oriom-mail.session.enable = true;
   # Kanidm (OIDC / OAuth2 identity provider) at https://auth.oriom.dev; public with the
   # owner's OK (2026-12-12). First steps on the host: reports/kanidm-setup-2026-12-12.md.
   services.oriom-kanidm.enable = true;

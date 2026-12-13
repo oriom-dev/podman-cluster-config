@@ -1,0 +1,32 @@
+    // The rules k3s needs, proposed for containers/headscale/acl.hujson (migration
+    // plan stage 2). tests/lib/k3s-policy.nix appends them to the production
+    // policy, with tag:orchestrator in its tag owners, until they are in it. The
+    // server runs on home-desktop, which holds tag:orchestrator next to tag:worker;
+    // the agent on kagoya-vps (tag:ingress). Other tag:worker nodes get none of it.
+    {
+      // The agent to the API server. The server reaches the agent's kubelet back
+      // through this connection (egress-selector-mode "agent"), so no kubelet
+      // port (10250) is opened in either direction.
+      "action": "accept",
+      "proto": "tcp",
+      "src": ["tag:ingress"],
+      "dst": ["tag:orchestrator:6443"]
+    },
+    {
+      // flannel wireguard-native between the two nodes, both ways, over their
+      // tailnet IPv4 addresses ("Mode": "ipv4"): one tunnel carries the Pods'
+      // IPv4 and IPv6, so 51821 (flannel's separate IPv6 tunnel) is not opened.
+      // The only rule with a source other than tag:ingress or tag:admin. What runs
+      // inside the tunnel (Pod traffic) is not visible here: NetworkPolicies and
+      // the hosts' firewalls guard it (tests/net-isolation.md).
+      "action": "accept",
+      "proto": "udp",
+      "src": ["tag:ingress"],
+      "dst": ["tag:orchestrator:51820"]
+    },
+    {
+      "action": "accept",
+      "proto": "udp",
+      "src": ["tag:orchestrator"],
+      "dst": ["tag:ingress:51820"]
+    }
