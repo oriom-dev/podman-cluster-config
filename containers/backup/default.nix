@@ -132,9 +132,15 @@ in
     backup-restore-drill = {
       description = "Restore latest backups and verify database integrity";
       path = [ pkgs.restic pkgs.sqlite pkgs.postgresql_17 pkgs.coreutils pkgs.findutils ];
-      environment.RESTIC_PASSWORD_FILE = config.sops.secrets."backup/repository-password".path;
+      environment = {
+        RESTIC_PASSWORD_FILE = config.sops.secrets."backup/repository-password".path;
+        # restic needs a cache directory; the unit has no HOME (the drill failed on
+        # 2026-12-13 with "unable to locate cache directory").
+        RESTIC_CACHE_DIR = "/var/cache/backup-restore-drill";
+      };
       serviceConfig = {
         Type = "oneshot";
+        CacheDirectory = "backup-restore-drill";
         Nice = 19;
         IOSchedulingClass = "best-effort";
         IOSchedulingPriority = 7;
