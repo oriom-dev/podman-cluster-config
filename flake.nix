@@ -281,6 +281,13 @@
                   h.config.oriom.node.tags) nodes;
               in
               nixpkgs.legacyPackages.${hostSystem}.writeText "node-tags" (builtins.toJSON tags);
+            # Every key a host reads from a secrets.yaml is in that file (names only;
+            # lib/sops-keys.nix). Fails at evaluation, so every deploy checks it.
+            sops-keys =
+              let missing = import ./lib/sops-keys.nix { inherit (nixpkgs) lib; } nixosConfigurations;
+              in
+              if missing == [ ] then nixpkgs.legacyPackages.${hostSystem}.writeText "sops-keys" "ok"
+              else throw ("missing sops keys:\n" + nixpkgs.lib.concatStringsSep "\n" missing);
             # Roadmap M3 PoC in disposable QEMU VMs (needs KVM; several minutes).
             m3-k3s-poc = import ./tests/m3-k3s-poc.nix {
               pkgs = nixpkgs.legacyPackages.${hostSystem};
