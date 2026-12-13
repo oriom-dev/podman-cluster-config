@@ -177,12 +177,11 @@ in
   users.users.yoyochinese = {
     isNormalUser = true;
     extraGroups = [ "systemd-journal" ];
-    openssh.authorizedKeys.keys = [
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJkxwuOH/EFWeLTw5FQ04ykp4gsBdBIPyQCLLsEQNwCf"
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEvSkRVaE6QpiU4lZ9ZHduRA2yBt4OSw9rnxdlsOCk8A"
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOkXaezMsjAGbyjfJ6QQ0lT1UPx07ADGGqQtcivbyz0h"
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICDgqjOdYvZurHyY7gNdZhrQGP+rDPeAjBUd8GofzoxQ"
-    ];
+    # No SSH key for now (owner, 2026-12-13): the old keys were removed until new ones
+    # are made. Re-grant by adding the new public keys here:
+    #   openssh.authorizedKeys.keys = [ "ssh-ed25519 AAAA… yoyochinese" ];
+    # (or ssh-mldsa44-ed25519). The client must offer a post-quantum key exchange
+    # (modules/ssh.nix): OpenSSH 8.5 or later.
   };
   security.sudo.wheelNeedsPassword = false;
 
