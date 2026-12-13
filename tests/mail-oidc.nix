@@ -217,8 +217,8 @@ pkgs.testers.runNixOSTest {
     sops.age.keyFile = "/var/lib/sops-test/key.txt";
     sops.age.sshKeyPaths = [ ];
     sops.gnupg.sshKeyPaths = [ ];
-    sops.secrets = lib.genAttrs (map (n: "mail/${n}") [ "admin-password-hash" "dkim-ed25519" ])
-      (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
+    sops.secrets = lib.listToAttrs (map (n: lib.nameValuePair "mail/${n}"
+        { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; key = n; }) [ "admin-password-hash" "dkim-ed25519" ]);
   };
 
   testScript = ''

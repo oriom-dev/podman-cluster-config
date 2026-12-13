@@ -142,8 +142,8 @@ let
     sops.age.keyFile = "/var/lib/sops-test/key.txt";
     sops.age.sshKeyPaths = [ ];
     sops.gnupg.sshKeyPaths = [ ];
-    sops.secrets = lib.genAttrs (map (n: "mail/${n}") [ "fallback-admin-hash" "admin-password-hash" "dkim-ed25519" ])
-      (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
+    sops.secrets = lib.listToAttrs (map (n: lib.nameValuePair "mail/${n}"
+        { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; key = n; }) [ "fallback-admin-hash" "admin-password-hash" "dkim-ed25519" ]);
     # The test network has no DNS.
     # 8099: the dump passed from old to new (test only).
     networking.firewall.allowedTCPPorts = [ 8190 8099 ];
