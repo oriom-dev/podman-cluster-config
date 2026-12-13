@@ -7,9 +7,10 @@
 # is an sshd that offers only classical exchanges, as a third-party server would.
 # Checks:
 #   - a client offering ML-KEM-768 + X25519, or only sntrup761 + X25519 under either
-#     name (Win32-OpenSSH 9.5p2 knows only the @openssh.com one), logs in
+#     name (OpenSSH 8.5-9.8 knows only the @openssh.com one), logs in
 #   - a client offering only classical exchanges (curve25519, ECDH, DH) is refused
-#     with "no matching key exchange method found"
+#     with "no matching key exchange method found", as Windows' bundled
+#     System32 ssh.exe 9.5p2 is (Program Files' Win32-OpenSSH 10.4p1 gets in)
 #   - the server presents the ML-DSA-44 + Ed25519 host key to a client that asks for
 #     it, and still the Ed25519 key to a client that pinned that one
 #   - the server's own ssh client refuses a server without a post-quantum exchange
@@ -66,7 +67,7 @@ pkgs.testers.runNixOSTest {
     with subtest("post-quantum exchanges get in"):
         for kex in ("mlkem768x25519-sha256", "sntrup761x25519-sha512",
                     "sntrup761x25519-sha512@openssh.com",
-                    # Win32-OpenSSH 9.5p2's offer: sntrup761 under the old name first.
+                    # An OpenSSH 8.5-9.8 client's offer: sntrup761 under the old name first.
                     "sntrup761x25519-sha512@openssh.com,curve25519-sha256"):
             code, out = login(kex)
             t.assertEqual(code, 0, out)

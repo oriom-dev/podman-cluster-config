@@ -7,11 +7,14 @@
 #   sntrup761x25519-sha512              Streamlined NTRU Prime + X25519, standard
 #                                       name (OpenSSH >= 9.9)
 #   sntrup761x25519-sha512@openssh.com  the same algorithm under its older name
-#                                       (OpenSSH 8.5-9.8, e.g. Win32-OpenSSH 9.5p2)
+#                                       (OpenSSH 8.5-9.8)
 #
 # A client that offers only classical exchanges (curve25519, ECDH, DH) is refused
 # with "no matching key exchange method found": OpenSSH older than 8.5, PuTTY older
-# than 0.78, most libssh/paramiko/JSch versions. tests/ssh.nix checks both sides.
+# than 0.78, most libssh/paramiko/JSch versions, and Windows' bundled
+# C:\Windows\System32\OpenSSH\ssh.exe 9.5p2 (its LibreSSL build has neither sntrup761
+# nor ML-KEM). Win32-OpenSSH 10.4p1 from C:\Program Files\OpenSSH connects with
+# ML-KEM. tests/ssh.nix checks both sides.
 #
 # Signatures are not forced here. NixOS's default host keys (services.openssh.hostKeys)
 # include an ML-DSA-44 + Ed25519 key (ssh-mldsa44-ed25519, OpenSSH 10.6p2) next to the
