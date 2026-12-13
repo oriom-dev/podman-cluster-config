@@ -3,7 +3,7 @@
 # Replaced a single-node CockroachDB (2026-11-07) that used ~600 MB RAM and 2.2 GB
 # disk for empty tables. The app speaks plain PostgreSQL (pg + Kysely) and creates
 # its schema on start, so no data was migrated. The old `mc-whitelist-db-data`
-# volume is left untouched for rollback; remove it once this is settled.
+# volume was removed on 2026-12-13.
 #
 # Only containers on the `mc-whitelist` network can reach the database; nothing is
 # published on the host. Traffic stays on that single-host bridge, so TLS is off.

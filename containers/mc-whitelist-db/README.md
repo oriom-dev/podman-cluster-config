@@ -21,5 +21,4 @@ The app creates its tables on start (`ensureSchema`).
 
 ## Data
 - Volume `mc-whitelist-pg-data`; nightly `pg_dump` via `containers/backup`.
-- The old CockroachDB volume `mc-whitelist-db-data` is kept for rollback only:
-  `sudo podman volume rm mc-whitelist-db-data` once PostgreSQL is settled.
+- The old CockroachDB volume `mc-whitelist-db-data` was removed on 2026-12-13.
