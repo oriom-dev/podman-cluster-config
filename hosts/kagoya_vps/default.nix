@@ -90,9 +90,10 @@ in
   # Stalwart 1.x, stage 4 (the switch): 1.x keeps its data in /var/lib/stalwart-v1; the
   # 0.15 data in /var/lib/stalwart stays for a rollback. The recovery administrator
   # admin takes the hash in admin-password-hash. Unknown oriom.dev addresses go to
-  # oriom, the account that holds the mail on 0.15 (README "Moving 0.15 → 1.x").
+  # the owner's primary address me@oriom.dev (an address of the account oriom from
+  # 0.15; README "Moving 0.15 → 1.x").
   services.oriom-mail.version = "1";
-  services.oriom-mail.v1.catchAllAddress = "oriom@oriom.dev";
+  services.oriom-mail.v1.catchAllAddress = "me@oriom.dev";
   services.oriom-mail.sourceAddresses = {
     ipv4 = publicIPv4;
     ipv6 = publicIPv6;

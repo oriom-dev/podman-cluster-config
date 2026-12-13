@@ -321,6 +321,13 @@ pkgs.testers.runNixOSTest {
         send(old, "tool@oriom.dev", "t-one")
         send(old, "toolme@oriom.dev", "t-two")
         old.wait_until_succeeds("mig dump http://127.0.0.1:8180 'tool%master' test-master | jq -e '.emails | length == 2'", timeout=60)
+        # An account whose primary address (the first) is not its name: 1.x names the
+        # account after the primary address and keeps the name as an alias.
+        old.succeed(f"curl -sf {admin} -d '" + json.dumps({
+            "type": "individual", "name": "pair",
+            "emails": ["pairme@oriom.dev", "pair@oriom.dev"], "roles": ["user"]}) + "' http://127.0.0.1:8180/api/principal")
+        send(old, "pairme@oriom.dev", "p-one")
+        old.wait_until_succeeds("mig dump http://127.0.0.1:8180 'pair%master' test-master | jq -e '.emails | length == 1'", timeout=60)
         # Stage 3 on the 0.15 host: from stalwart-export's dump, 0.15 itself only read.
         old.succeed("systemctl start stalwart-export.service")
         out = old.succeed("oriom-mail-migrate archive 2>&1")
@@ -341,9 +348,11 @@ pkgs.testers.runNixOSTest {
         print(out)
         assert "owner: already in 1.x" in out, out
         assert "tool: created (1 aliases, password copied, TOTP copied)" in out, out
+        assert "pairme: created (1 aliases, password none, TOTP none)" in out, out
         out = new.succeed("oriom-mail-migrate export 2>&1")
         print(out)
         assert "tool: 1.x emails 2" in out, out
+        assert "pairme: 1.x emails 1" in out, out
         # Again: nothing doubled.
         out = new.succeed("oriom-mail-migrate export 2>&1")
         assert "tool: 1.x emails 2" in out, out
@@ -361,11 +370,39 @@ pkgs.testers.runNixOSTest {
         new.fail("curl -sf -u 'tool@oriom.dev:${toolPassword}' http://127.0.0.1:8180/jmap/session")
         # The alias from 0.15 receives mail in 1.x.
         send(new, "toolme@oriom.dev", "t-three")
+        # The 0.15 name is an alias of the account (not the catch-all's owner).
+        send(new, "pair@oriom.dev", "p-two")
         # Delivered in normal operation (check runs in maintenance, where the queue stops).
         new.wait_until_succeeds("q=$(STALWART_URL=http://127.0.0.1:8180 STALWART_USER=admin STALWART_PASSWORD=test-recovery-password "
                                 "stalwart-cli --no-color query QueuedMessage --json) && [ -z \"$q\" ]", timeout=300)
         out = new.succeed("oriom-mail-migrate check 2>&1")
         print(out)
         assert "tool: 1.x emails 3" in out, out
+        assert "pairme: 1.x emails 2" in out, out
+
+    with subtest("swap an account's name and its alias in one update (README, primary address)"):
+        cli = ("STALWART_URL=http://127.0.0.1:8180 STALWART_USER=admin STALWART_PASSWORD=test-recovery-password "
+               "stalwart-cli --no-color")
+        out = new.succeed(f"{cli} query Account --json")
+        print(out)
+        ids = [json.loads(line)["id"] for line in out.splitlines() if line.strip()]
+        accounts = [json.loads(new.succeed(f"{cli} get Account {i} --json")) for i in ids]
+        tool = next(a for a in accounts if a.get("name") == "tool")
+        print(tool)
+        dom = next(v["domainId"] for v in tool["aliases"].values() if v["name"] == "toolme")
+        new.succeed(f"{cli} update Account {tool['id']} --json '" + json.dumps({
+            "name": "toolme",
+            "aliases": {"0": {"name": "tool", "domainId": dom, "enable": True}}}) + "'")
+        got = json.loads(new.succeed(f"{cli} get Account {tool['id']} --json"))
+        print(got)
+        assert got["name"] == "toolme" and [v["name"] for v in got["aliases"].values()] == ["tool"], got
+        # Both addresses still reach the same account.
+        send(new, "tool@oriom.dev", "t-four")
+        send(new, "toolme@oriom.dev", "t-five")
+        new.wait_until_succeeds("q=$(STALWART_URL=http://127.0.0.1:8180 STALWART_USER=admin STALWART_PASSWORD=test-recovery-password "
+                                "stalwart-cli --no-color query QueuedMessage --json) && [ -z \"$q\" ]", timeout=300)
+        out = new.succeed("oriom-mail-migrate check 2>&1")
+        print(out)
+        assert "tool: 1.x emails 5" in out, out
   '';
 }

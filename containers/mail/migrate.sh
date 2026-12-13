@@ -15,7 +15,9 @@
 #
 # `accounts` copies each account's password hash and TOTP URL from the dump into the
 # 1.x account (1.x takes a hash as it is), so the password and the authenticator app
-# keep working; nobody sees them. Addresses of the account and of its sending
+# keep working; nobody sees them. The 1.x account is named after the 0.15 primary
+# address (the first one): 1.x has no separate primary, the account address is
+# <name>@domain. The 0.15 name and the addresses of the account and of its sending
 # identities become aliases (0.15's catch-all covered them; 1.x refuses an identity
 # whose address is not the account's).
 #
@@ -187,6 +189,13 @@ account_names() {
   jq -r --arg skip "$SKIP" '($skip | split(" ")) as $s | .[].name | select(. as $n | $s | index($n) | not)' "$ACCOUNTS"
 }
 local_part() { echo "${1%@*}"; }
+# The 1.x name of a 0.15 account: the local part of its primary address (the first
+# address of the domain), else its 0.15 name.
+v1_name() {
+  jq -r --arg n "$1" --arg dn "$DOMAIN" '.[] | select(.name == $n)
+    | [.emails[] | select(. != null and endswith("@" + $dn) and (startswith("@") | not))]
+    | (first // $n) | split("@")[0]' "$ACCOUNTS"
+}
 
 cmd_archive() {
   local dump=${1:-$DUMP_DEFAULT} name t0 t1
@@ -227,7 +236,7 @@ cmd_accounts() {
   dom=$(v1_cli query Domain --json | jq -r --arg d "$DOMAIN" 'select(.name == $d) | .id' | head -1)
   [ -n "$dom" ] || { echo "no domain $DOMAIN in 1.x" >&2; exit 1; }
   for name in $(account_names); do
-    lp=$(local_part "$name")
+    lp=$(v1_name "$name")
     # The account exists when the recovery administrator can open its JMAP session.
     if v1_curl "$lp@$DOMAIN%admin" -sf -o /dev/null "$V1_URL/jmap/session"; then
       echo "$lp: already in 1.x"
@@ -238,8 +247,8 @@ cmd_accounts() {
     secrets=$(scratch_get "/api/principal/$name" | jq -c '[.data.secrets // [] | flatten[]]')
     body=$(jq -nc --arg n "$lp" --arg d "$dom" --arg dn "$DOMAIN" --argjson s "$secrets" \
       --argjson a "$(jq -c --arg n "$name" '.[] | select(.name == $n)' "$ACCOUNTS")" '
-      ([$a.emails[], $a.identities[]] | map(select(endswith("@" + $dn) and (startswith("@") | not)))
-        | map(split("@")[0]) | unique | map(select(. != $n))) as $aliases
+      ([$a.emails[], $a.identities[]] | map(select(. != null and endswith("@" + $dn) and (startswith("@") | not)))
+        | map(split("@")[0]) | . + [$a.name | split("@")[0]] | unique | map(select(. != $n))) as $aliases
       | ($s | map(select(startswith("$") and (startswith("$app$") | not))) | first) as $hash
       | ($s | map(select(startswith("otpauth://"))) | first) as $otp
       | {name: $n, domainId: $d,
@@ -252,31 +261,33 @@ cmd_accounts() {
 }
 
 cmd_export() {
-  local name lp
+  local name lp v1
   [ -s "$ACCOUNTS" ] || { echo "run archive first" >&2; exit 1; }
   v1_maintenance
   for name in $(account_names); do
     lp=$(local_part "$name")
+    v1=$(v1_name "$name")
     # The recovery administrator acts as the account (user%admin).
     VANDELAY_PASSWORD=$V1_PASS vandelay --color never export -q --update-keywords \
-      --url "$V1_URL" --auth-basic "$lp@$DOMAIN%admin" --account-name "$lp@$DOMAIN" "$ARCHIVE/$lp.sqlite" \
-      || echo "$lp: vandelay reported objects it did not copy (above)"
-    echo "$lp: exported"
+      --url "$V1_URL" --auth-basic "$v1@$DOMAIN%admin" --account-name "$v1@$DOMAIN" "$ARCHIVE/$lp.sqlite" \
+      || echo "$v1: vandelay reported objects it did not copy (above)"
+    echo "$v1: exported"
   done
   cmd_check
 }
 
 cmd_check() {
-  local name lp acc
+  local name lp v1 acc
   v1_maintenance
   for name in $(account_names); do
     lp=$(local_part "$name")
-    acc=$(v1_curl "$lp@$DOMAIN%admin" -sf "$V1_URL/jmap/session" \
+    v1=$(v1_name "$name")
+    acc=$(v1_curl "$v1@$DOMAIN%admin" -sf "$V1_URL/jmap/session" \
       | jq -r '.primaryAccounts["urn:ietf:params:jmap:mail"]')
-    echo "$lp: archive $(vandelay --color never inspect "$ARCHIVE/$lp.sqlite" | grep -iE '^ *(email|mailbox)' | tr -s ' ' | tr '\n' ' ')"
-    v1_curl "$lp@$DOMAIN%admin" -sf -H 'Content-Type: application/json' "$V1_URL/jmap/" \
+    echo "$v1: archive $(vandelay --color never inspect "$ARCHIVE/$lp.sqlite" | grep -iE '^ *(email|mailbox)' | tr -s ' ' | tr '\n' ' ')"
+    v1_curl "$v1@$DOMAIN%admin" -sf -H 'Content-Type: application/json' "$V1_URL/jmap/" \
       -d "$(jq -nc --arg a "$acc" '{using: ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], methodCalls: [["Email/query", {accountId: $a, calculateTotal: true, limit: 1}, "q"], ["Mailbox/get", {accountId: $a, properties: ["totalEmails"]}, "m"]]}')" \
-      | jq -r --arg lp "$lp" '"\($lp): 1.x emails \(.methodResponses[0][1].total), mailboxes \(.methodResponses[1][1].list | length)"'
+      | jq -r --arg lp "$v1" '"\($lp): 1.x emails \(.methodResponses[0][1].total), mailboxes \(.methodResponses[1][1].list | length)"'
   done
 }
 

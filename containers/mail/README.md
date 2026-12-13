@@ -645,16 +645,42 @@ the export taken at the switch:
 1. Wait for an empty queue. `systemctl start stalwart-export` (0.15 stops for about a
    second), then deploy `version = "1"` at once. 1.x receives from then on; senders
    retry during the deploy.
-2. `oriom-mail-migrate archive`, `accounts`, `export`, `check`. Aliases: every
-   address that the account's 0.15 addresses and sending identities use (on 0.15 the
-   catch-all made them the account's; 1.x refuses to copy an identity whose address
-   the account does not have).
+2. `oriom-mail-migrate archive`, `accounts`, `export`, `check`. 1.x has no separate
+   primary address: the account address is `<name>@oriom.dev`. So the 1.x account is
+   named after the 0.15 primary address (the first one), and the 0.15 name becomes an
+   alias. Aliases: also every address that the account's 0.15 addresses and sending
+   identities use (on 0.15 the catch-all made them the account's; 1.x refuses to copy
+   an identity whose address the account does not have).
 3. Make app passwords again; re-add the accounts in mail clients.
 4. A month later: delete `/var/lib/oriom-mail-migrate` and `/var/lib/stalwart`.
 
 Rollback: set `version = "0.15"` and deploy; `/var/lib/stalwart` is as it was at the
 switch. Mail received by 1.x meanwhile is copied back the same way (import from 1.x,
 export into 0.15); `tests/mail-migrate.nix` checks both directions.
+
+#### Primary address (owner)
+
+The switch of 2026-12-12 named the 1.x account after the 0.15 account name `oriom`,
+so `oriom@oriom.dev` became the account address and the primary address `me@oriom.dev`
+an alias. To make `me` the account name again and keep `oriom` as an alias (one update;
+`tests/mail-migrate.nix` checks it), on the VPS with the recovery administrator:
+
+```sh
+export STALWART_URL=http://127.0.0.1:8180 STALWART_USER=admin
+read -rsp 'admin password: ' STALWART_PASSWORD; echo; export STALWART_PASSWORD
+stalwart-cli query Account --json        # the id of the account oriom
+stalwart-cli get Account <id> --json     # its aliases and their domainId
+stalwart-cli update Account <id> --json \
+  '{"name":"me","aliases":{"0":{"name":"oriom","domainId":"<domainId>","enable":true}}}'
+unset STALWART_PASSWORD
+```
+
+List every alias to keep in `aliases` (the update replaces the list). Kanidm sign-in
+keeps working while `oriom` is an alias: its login `oriom@oriom.dev` resolves to the
+account. Without the alias, Stalwart would make a new account `oriom` at the next
+sign-in, so before removing it, rename the Kanidm person to `me`. The webmail and the
+mail clients then show `me@oriom.dev` as the account; IMAP and SMTP logins with
+`oriom@oriom.dev` and an app password keep working through the alias.
 
 ### Differences found
 
