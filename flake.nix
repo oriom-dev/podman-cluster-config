@@ -159,6 +159,13 @@
           pkgs = nixpkgs.legacyPackages.${hostSystem};
           inherit (nixpkgs) lib;
         };
+        # The next stage on modules/k3s-node.nix: tag:orchestrator, a dual-stack
+        # cluster with home-desktop's uplink kept free of IPv6 (4 QEMU VMs, about
+        # 5 GB of RAM; needs KVM; about 16 minutes).
+        k3s-stage1-dualstack = import ./tests/k3s-stage1-dualstack.nix {
+          pkgs = nixpkgs.legacyPackages.${hostSystem};
+          inherit (nixpkgs) lib;
+        };
         # The production container patterns (ports, networks, volumes,
         # healthchecks) on the pinned Podman, behind the real host firewall
         # (2 QEMU VMs; needs KVM; a few minutes).

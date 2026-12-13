@@ -13,7 +13,11 @@
 let
   serve = pkgs.writeShellScriptBin "serve" ''
     # :8000 answers HTTP with "<pod> <node> from <peer address>"; :8001 streams 2 MB.
+    # IPv4 and, where the Pod has IPv6 (tests/k3s-stage1-dualstack.nix), IPv6
+    # listeners of their own, so an IPv4 peer is never shown as ::ffff:a.b.c.d.
     socat TCP4-LISTEN:8001,fork,reuseaddr SYSTEM:'head -c 2000000 /dev/zero' &
+    socat TCP6-LISTEN:8001,fork,reuseaddr,ipv6only=1 SYSTEM:'head -c 2000000 /dev/zero' 2>/dev/null &
+    socat TCP6-LISTEN:8000,fork,reuseaddr,ipv6only=1 SYSTEM:reply 2>/dev/null &
     exec socat TCP4-LISTEN:8000,fork,reuseaddr SYSTEM:reply
   '';
   reply = pkgs.writeShellScriptBin "reply" ''
