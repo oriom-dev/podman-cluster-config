@@ -210,7 +210,7 @@ not involved. About 25–40 MB of memory (dashboard-ts uses about 26 MB; limit
 
 5. `services.oriom-mail.adminTailnet.enable = true;` in `hosts/kagoya_vps/default.nix`,
    commit both and deploy. Check: `systemctl status podman-mail-admin-ts`, the device
-   `mail-admin` in the admin console hosting `svc:mail-admin`, and the URL above from a
+   `kytos-mail-admin` in the admin console hosting `svc:mail-admin`, and the URL above from a
    device the grant allows (others get no connection). Log in with the Stalwart
    administrator account, as over `ssh -L`.
 

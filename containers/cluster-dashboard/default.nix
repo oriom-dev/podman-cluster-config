@@ -60,8 +60,12 @@ in
       };
       hostname = lib.mkOption {
         type = lib.types.str;
-        default = "dashboard";
-        description = "Device name of the sidecar in the Tailscale tailnet.";
+        default = "kytos-dashboard";
+        description = ''
+          Device name of the sidecar in the Tailscale tailnet. Not the Service name:
+          the tailnet would rename a device that takes it (dashboard-1). Changing it
+          needs no new login: containerboot applies it with `tailscale set --hostname`.
+        '';
       };
       tags = lib.mkOption {
         type = lib.types.listOf (lib.types.strMatching "tag:[a-z0-9-]+");

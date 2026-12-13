@@ -475,8 +475,12 @@ in
       };
       hostname = lib.mkOption {
         type = lib.types.str;
-        default = "mail-admin";
-        description = "Device name of the sidecar in the tailnet.";
+        default = "kytos-mail-admin";
+        description = ''
+          Device name of the sidecar in the tailnet. Not the Service name: the tailnet
+          would rename a device that takes it (mail-admin-1). Changing it needs no new
+          login: containerboot applies it with `tailscale set --hostname`.
+        '';
       };
       tags = lib.mkOption {
         type = lib.types.listOf (lib.types.strMatching "tag:[a-z0-9-]+");

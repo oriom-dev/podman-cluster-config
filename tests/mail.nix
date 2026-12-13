@@ -418,7 +418,8 @@ let
   };
   probe = pkgs.writeText "probe.py" ''
     import json, os, urllib.request
-    out = {"authkey": os.environ.get("TS_AUTHKEY", "").startswith("tskey-auth-")}
+    out = {"authkey": os.environ.get("TS_AUTHKEY", "").startswith("tskey-auth-"),
+           "hostname": os.environ.get("TS_HOSTNAME")}
     with urllib.request.urlopen("http://127.0.0.1:8181/.well-known/oauth-authorization-server", timeout=10) as r:
         out["issuer"] = json.load(r).get("issuer")
     print(json.dumps(out))
@@ -763,6 +764,7 @@ pkgs.testers.runNixOSTest {
         r = json.loads(mail.succeed("podman exec mail-admin-ts python3 /probe.py"))
         print(r)
         assert r["authkey"], r
+        assert r["hostname"] == "kytos-mail-admin", r
         assert r["issuer"].startswith("https://mail-admin.tailc8f497.ts.net"), r
         direct = json.loads(mail.succeed("curl -sf http://127.0.0.1:8180/.well-known/oauth-authorization-server"))
         assert direct["issuer"].startswith("https://mail.oriom.dev"), direct
