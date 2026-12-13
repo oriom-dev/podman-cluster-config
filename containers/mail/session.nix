@@ -76,6 +76,10 @@ in
       }
     ];
 
+    # The gateway reads its credential only at start: a rotated secret must restart it
+    # (on 2026-12-13 it kept the old secret after the rotation until a manual restart).
+    sops.secrets."mail/client-secret".restartUnits = [ "oriom-mail-session.service" ];
+
     systemd.services.oriom-mail-session = {
       description = "oriom mail: webmail sign-in gateway (Kanidm)";
       wantedBy = [ "multi-user.target" ];
