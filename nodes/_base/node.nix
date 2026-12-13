@@ -54,6 +54,17 @@ in
       '';
     };
 
+    tags = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "tag:[a-z0-9-]+");
+      default = [ "tag:worker" ];
+      description = ''
+        The node's Headscale tags once registered. Declared here, set by the owner
+        on the VPS (nodes/README.md, step 6) until the reconciler of the autojoin
+        design §2.4 does it. Nothing in the node's system uses it; `nix flake check`
+        checks that containers/headscale/acl.hujson owns every tag.
+      '';
+    };
+
     interface = lib.mkOption {
       type = lib.types.str;
       default = "eth0";

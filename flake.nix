@@ -257,6 +257,17 @@
             node-bundles = nixpkgs.legacyPackages.${hostSystem}.writeText "node-bundles"
               (builtins.toJSON (nixpkgs.lib.mapAttrs (_: b: b.fingerprint)
                 (nodeBundles.load ./nodes)));
+            # oriom.node.tags: every declared tag is owned in the Headscale policy.
+            node-tags =
+              let
+                acl = builtins.readFile ./containers/headscale/acl.hujson;
+                nodes = nixpkgs.lib.filterAttrs (_: h: h.config ? oriom.node.tags) nixosConfigurations;
+                tags = nixpkgs.lib.mapAttrs (n: h: map
+                  (tag: if nixpkgs.lib.hasInfix "\"${tag}\": [" acl then tag
+                    else throw "${n}: ${tag} is not in containers/headscale/acl.hujson's tagOwners")
+                  h.config.oriom.node.tags) nodes;
+              in
+              nixpkgs.legacyPackages.${hostSystem}.writeText "node-tags" (builtins.toJSON tags);
             # Roadmap M3 PoC in disposable QEMU VMs (needs KVM; several minutes).
             m3-k3s-poc = import ./tests/m3-k3s-poc.nix {
               pkgs = nixpkgs.legacyPackages.${hostSystem};

@@ -49,8 +49,10 @@ Owner gates are marked 🔑. Everything else is a script.
    (🔑 owner, needs the operator age key), and the node's name on the `Host` line
    of `nodes/ssh_config`. Known hosts and SSH use the tailnet name, not the address.
    🔑 Merge after comparing the PR's fingerprint with the console.
-6. 🔑 On the VPS: `headscale nodes tag -i <id> -t tag:worker` (the reconciler of
-   design §2.4 does this later).
+6. 🔑 On the VPS: `headscale nodes tag -i <id> -t <tag> …`, one `-t` for each tag
+   the node declares in `oriom.node.tags` (`nix eval
+   'path:.#nixosConfigurations.<name>.config.oriom.node.tags'`; default
+   `tag:worker`). The reconciler of design §2.4 does this later.
 7. `bin/node-deploy.sh home-desktop-next` from the merged main.
 
 ## Names
