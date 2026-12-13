@@ -98,11 +98,10 @@ let
     "@type" = variant;
     domainId = "#domain";
     inherit selector;
-    # The old credential name (mail-dkim-*), loaded next to the new one below: the
-    # path is stored in Stalwart's database, and a generation from before the rename
-    # (a rollback) has only the old name. Switch to `secret` once rollbacks to
-    # before 2026-12-13 no longer matter, and drop the old names then.
-    privateKey = fileSecret "mail-${secret}";
+    # The path is stored in Stalwart's database. Until 2026-12-13 it was the old
+    # credential name (mail-dkim-*); that name is still loaded below for one more
+    # deployment, so the database can switch over while both files exist.
+    privateKey = fileSecret secret;
     headers = dkimHeaders;
     canonicalization = "relaxed/relaxed";
     report = false;

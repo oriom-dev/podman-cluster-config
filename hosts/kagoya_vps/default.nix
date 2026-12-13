@@ -65,6 +65,9 @@ in
   services.oriom-mail.enable = true;
   services.oriom-mail.directInbound = true;
   services.oriom-mail.secrets = [ "dkim-rsa" "dkim-ed25519" "admin-password-hash" "client-secret" ];
+  # DKIM keys rotated 2026-12-13 (s2027r/s2027e published by the owner). The
+  # s2026r/s2026e TXT records stay until signatures made with them have expired.
+  services.oriom-mail.dkimSelectors = { rsa = "s2027r"; ed25519 = "s2027e"; };
   # No copy to the owner's Gmail (owner's decision, 2026-12-13): Gmail rate-limited the
   # copies as unsolicited (421 UnsolicitedRateLimitError). To turn it back on: add
   # copy-to (the address) to secrets.yaml and to the list above, and set this to true.
