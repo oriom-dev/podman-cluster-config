@@ -566,7 +566,7 @@ administrator stays the way in when Kanidm is down.
    `prefer-short-username oriom-mail` (the login becomes `<name>@oriom.dev`, which
    must be the existing account's name, or Stalwart makes a new account at the first
    sign-in). PKCE stays required (Kanidm's default). The secret
-   (`show-basic-secret`) goes into secrets.yaml as `mail-session-oidc-secret`.
+   (`show-basic-secret`) goes into secrets.yaml as `client-secret`.
    A token without Stalwart's scopes (`unscopedTokens = "interoperable"`, default)
    reads and sends mail but cannot manage the account; the gateway asks for mail,
    contacts and calendars only, so the page's token cannot make app passwords
@@ -574,7 +574,7 @@ administrator stays the way in when Kanidm is down.
    how, with the app password's permissions limited to the token's).
 2. Set `v1.oidc.enable`, `v1.oidc.issuerUrl =
    "https://auth.oriom.dev/oauth2/openid/oriom-mail"`, `audiences = [ "oriom-mail" ]`
-   and `session.enable` (with `"mail-session-oidc-secret"` in `secrets`). Kanidm has
+   and `session.enable` (with `"client-secret"` in `secrets`). Kanidm has
    one issuer per client and Stalwart takes one, so the gateway signs in with this
    same client.
 3. Stalwart reads the provider's metadata only when it starts or reloads (30 seconds of

@@ -35,7 +35,7 @@ let
       echo "mail-recovery-admin: '$(printf %s test-recovery-password | argon2 "$(head -c 16 /dev/urandom | base64)" -id -t 3 -m 16 -p 1 -e)'"
       echo 'mail-dkim-ed25519: |'; sed 's/^/  /' ed.pem
       # The real secret comes from Kanidm during the test (see LoadCredential below).
-      echo 'mail-session-oidc-secret: placeholder'
+      echo 'client-secret: placeholder'
     } > plain.yaml
     sops --encrypt --age "$(age-keygen -y $out/key.txt)" \
       --input-type yaml --output-type yaml plain.yaml > $out/secrets.yaml
@@ -208,14 +208,14 @@ pkgs.testers.runNixOSTest {
     # Stages 5 and 6 (the switch in the test).
     specialisation.kanidm.configuration = {
       services.oriom-mail = {
-        secrets = lib.mkForce [ "mail-recovery-admin" "mail-dkim-ed25519" "mail-session-oidc-secret" ];
+        secrets = lib.mkForce [ "mail-recovery-admin" "mail-dkim-ed25519" "client-secret" ];
         v1.oidc.enable = true;
         session.enable = true;
       };
       # The client secret is made by Kanidm during the test; on the host it comes from
-      # sops (mail-session-oidc-secret).
+      # sops (client-secret).
       systemd.services.oriom-mail-session.serviceConfig.LoadCredential =
-        lib.mkForce [ "mail-session-oidc-secret:/var/lib/session-test/secret" ];
+        lib.mkForce [ "client-secret:/var/lib/session-test/secret" ];
       # Refresh at every /session/token (Kanidm's access tokens last 15 minutes).
       systemd.services.oriom-mail-session.environment.TOKEN_MIN_LEFT = "100000";
     };
@@ -234,7 +234,7 @@ pkgs.testers.runNixOSTest {
     sops.age.keyFile = "/var/lib/sops-test/key.txt";
     sops.age.sshKeyPaths = [ ];
     sops.gnupg.sshKeyPaths = [ ];
-    sops.secrets = lib.genAttrs [ "mail-recovery-admin" "mail-dkim-ed25519" "mail-session-oidc-secret" ]
+    sops.secrets = lib.genAttrs [ "mail-recovery-admin" "mail-dkim-ed25519" "client-secret" ]
       (_: { sopsFile = lib.mkForce "${fixture}/secrets.yaml"; });
   };
 

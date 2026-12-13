@@ -294,7 +294,7 @@ in
         "mail-recovery-admin"
         # session.enable: the client secret of the Kanidm client oriom-mail (the
         # gateway's; `kanidm system oauth2 show-basic-secret oriom-mail`).
-        "mail-session-oidc-secret"
+        "client-secret"
       ]);
       default = [ ];
       example = [ "mail-admin-secret" "mail-dkim-rsa" "mail-dkim-ed25519" ];

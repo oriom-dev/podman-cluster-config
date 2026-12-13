@@ -20,7 +20,7 @@ in
   options.services.oriom-mail.session = {
     enable = lib.mkEnableOption ''
       sign-in to the webmail with Kanidm through the gateway at /session/* (needs
-      version = "1", v1.oidc and the secret mail-session-oidc-secret)'';
+      version = "1", v1.oidc and the secret client-secret)'';
     port = lib.mkOption {
       type = lib.types.port;
       default = 8190;
@@ -71,8 +71,8 @@ in
         message = "services.oriom-mail.session.clientId must be the client of v1.oidc (issuer and audience).";
       }
       {
-        assertion = builtins.elem "mail-session-oidc-secret" cfg.secrets;
-        message = "services.oriom-mail.session needs \"mail-session-oidc-secret\" in services.oriom-mail.secrets.";
+        assertion = builtins.elem "client-secret" cfg.secrets;
+        message = "services.oriom-mail.session needs \"client-secret\" in services.oriom-mail.secrets.";
       }
     ];
 
@@ -98,7 +98,7 @@ in
         DynamicUser = true;
         StateDirectory = "oriom-mail-session";
         StateDirectoryMode = "0700";
-        LoadCredential = [ "mail-session-oidc-secret:${config.sops.secrets.mail-session-oidc-secret.path}" ];
+        LoadCredential = [ "client-secret:${config.sops.secrets.client-secret.path}" ];
         Restart = "on-failure";
         RestartSec = 5;
         MemoryHigh = "64M";

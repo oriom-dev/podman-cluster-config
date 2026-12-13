@@ -27,7 +27,7 @@ service never allows). Tokens, codes and cookies are never logged.
 
 Configuration (environment): OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_SCOPES, PUBLIC_ORIGIN,
 LISTEN_PORT, SESSION_DB, SESSION_MAX_AGE, SESSION_IDLE (seconds); the client secret
-is the systemd credential mail-session-oidc-secret.
+is the systemd credential client-secret.
 """
 
 import base64
@@ -67,11 +67,11 @@ LOGIN_COOKIE = "__Host-oriom-mail-login"
 
 
 def read_secret():
-    path = os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "mail-session-oidc-secret")
+    path = os.path.join(os.environ["CREDENTIALS_DIRECTORY"], "client-secret")
     with open(path, encoding="utf-8") as f:
         value = f.read().strip()
     if not value:
-        sys.exit("mail-session-oidc-secret is empty")
+        sys.exit("client-secret is empty")
     return value
 
 
