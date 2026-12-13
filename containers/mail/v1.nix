@@ -98,9 +98,7 @@ let
     "@type" = variant;
     domainId = "#domain";
     inherit selector;
-    # The path is stored in Stalwart's database. Until 2026-12-13 it was the old
-    # credential name (mail-dkim-*); that name is still loaded below for one more
-    # deployment, so the database can switch over while both files exist.
+    # The path is stored in Stalwart's database (see credentials below).
     privateKey = fileSecret secret;
     headers = dkimHeaders;
     canonicalization = "relaxed/relaxed";
@@ -476,15 +474,10 @@ let
   credentials = {
     tls-cert = certFiles.cert;
     tls-key = certFiles.key;
-  } // lib.genAttrs cfg.secrets (name: config.sops.secrets."mail/${name}".path)
-  # The DKIM keys also under their old credential names (mail-dkim-*): Stalwart's
-  # database stores the key file path, and it cannot read its domains (so cannot
-  # update them) while that file is missing. The stored path stays on the old name
-  # (dkim above), so this generation and one from before the rename (2026-12-13)
-  # both start on the same database.
-  // lib.mapAttrs' (name: lib.nameValuePair "mail-${name}")
-    (lib.genAttrs (builtins.filter has [ "dkim-rsa" "dkim-ed25519" ])
-      (name: config.sops.secrets."mail/${name}".path));
+  } // lib.genAttrs cfg.secrets (name: config.sops.secrets."mail/${name}".path);
+  # Stalwart's database stores each DKIM key file path (dkim above) and cannot read
+  # its domains while that file is missing: rename a credential only in two steps
+  # (store the new path while both names are loaded, then drop the old name).
   loadCredential = lib.mapAttrsToList (k: v: "${k}:${v}") credentials;
 in
 {
